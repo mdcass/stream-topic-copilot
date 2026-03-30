@@ -13,6 +13,14 @@
 - Read `docs/repo-map.md` for architecture, artifacts, and path conventions.
 - Keep docs at `HEAD` accurate. Documentation is part of the deliverable, not follow-up work.
 
+## Structured Outputs And Transcript Rules
+
+- For OpenAI/Codex Structured Outputs work, verify assumptions against official OpenAI docs before changing schemas or code that depends on them.
+- Do not assume full JSON Schema support. OpenAI Structured Outputs supports only a subset; avoid adding schema keywords such as `format` unless you have confirmed they are supported for the exact API path in use.
+- Prefer the simplest schema that satisfies the product need, and prefer repo-local existing schema patterns over inventing new ones ad hoc.
+- When debugging a session issue, inspect stored artifacts such as `session.json`, `transcript.events.jsonl`, `transcript.chunks.jsonl`, `analysis.requests.jsonl`, `analysis.responses.jsonl`, `research.requests.jsonl`, and `research.responses.jsonl` before trusting the UI summary alone.
+- Treat STT `replaceLast` events as mutable provider snapshots, not canonical transcript records. If you change transcript handling, keep rewrite/finalization logic centralized and avoid re-implementing overlapping transcript mutation rules in multiple layers.
+
 ## Safe Command Surface
 
 These commands are pre-approved when relevant to the task:
