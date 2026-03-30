@@ -6,9 +6,17 @@ import { promisify } from "node:util";
 
 import { codexAnalysisResponseSchema, codexResearchResponseSchema, type RevisitableThemeDelta } from "./domain/analysis/schema.js";
 import { buildAnalysisPrompt, buildResearchPrompt } from "./domain/analysis/promptBuilder.js";
-import { applyTranscriptDisplayEvent, createEmptyDisplayTranscript } from "./domain/transcript/display.js";
+import {
+  applyRawTranscriptHypothesis,
+  commitIdleTranscriptDrafts,
+  createEmptyTranscriptAssemblerState,
+  forceCommitAllTranscriptDrafts,
+  rebuildTranscriptAssemblerState
+} from "./domain/transcript/assembler.js";
+import { buildDisplayTranscript, createEmptyDisplayTranscript } from "./domain/transcript/display.js";
 import { buildApproximateSrt } from "./domain/transcript/subtitles.js";
 import {
+  type CommittedTranscriptSegment,
   createDefaultAppConfig,
   createEmptySuggestions,
   createEmptySessionRecap,
@@ -27,11 +35,11 @@ import {
   type LivePromptRecord,
   type ResearchItem,
   type ResearchTranscriptLine,
+  type RawTranscriptHypothesis,
   type TopicRecord,
   type TopicState,
   type TopicStateChange,
-  type TranscriptChunk,
-  type TranscriptEvent
+  type TranscriptChunk
 } from "./domain/types.js";
 import type { CodexAnalysisResponse, OffTopicObservation, Suggestion, TopicDecision } from "./domain/analysis/schema.js";
 import { parseTopicsMarkdown } from "./domain/topics/markdownParser.js";
@@ -66,6 +74,7 @@ const MAX_THEME_MOMENTS = 3;
 const THEME_DORMANT_AFTER_PASSES = 6;
 const THEME_DORMANT_AFTER_MS = 45 * 60 * 1000;
 const RESEARCH_CAPTURE_WINDOW_MS = 60_000;
+const TRANSCRIPT_IDLE_COMMIT_MS = 5_000;
 const DEFAULT_RESEARCH_TRIGGER_PHRASES = ["I'm wondering", "need to research"];
 
 function nowIso(): string {
@@ -253,13 +262,6 @@ function findResearchTriggerMatch(originalText: string, normalizedText: string, 
   return bestMatch;
 }
 
-function createResearchEventSlice(event: TranscriptEvent, text: string): TranscriptEvent {
-  return {
-    ...event,
-    text
-  };
-}
-
 function renderResearchTranscript(lines: ResearchTranscriptLine[]): string {
   return lines
     .map((line) => `[${line.sourceName}] ${line.text}`)
@@ -267,37 +269,25 @@ function renderResearchTranscript(lines: ResearchTranscriptLine[]): string {
     .trim();
 }
 
-function applyEventToResearchTranscriptLines(lines: ResearchTranscriptLine[], event: TranscriptEvent): ResearchTranscriptLine[] {
-  const text = normalizeChunkEventText(event.text);
-  const nextLines = lines.slice();
-  const existingIndex = event.replaceLast
-    ? nextLines.findIndex((line) => line.sourceId === event.sourceId && line.eventId === event.id)
-    : -1;
+function createResearchSegmentSlice(segment: CommittedTranscriptSegment, text: string): CommittedTranscriptSegment {
+  return {
+    ...segment,
+    text
+  };
+}
 
-  if (existingIndex >= 0) {
-    if (!text) {
-      nextLines.splice(existingIndex, 1);
-      return nextLines;
-    }
-
-    nextLines[existingIndex] = {
-      ...nextLines[existingIndex],
-      text
-    };
-    return nextLines;
-  }
-
+function applySegmentToResearchTranscriptLines(lines: ResearchTranscriptLine[], segment: CommittedTranscriptSegment): ResearchTranscriptLine[] {
+  const text = normalizeTranscriptLineText(segment.text);
   if (!text) {
     return lines;
   }
 
-  nextLines.push({
-    eventId: event.id,
-    sourceId: event.sourceId,
-    sourceName: event.sourceName,
+  return [...lines, {
+    segmentId: segment.segmentId,
+    sourceId: segment.sourceId,
+    sourceName: segment.sourceName,
     text
-  });
-  return nextLines;
+  }];
 }
 
 function extractResearchQuestion(item: Pick<ResearchItem, "transcriptLines" | "triggerPhrase">): string {
@@ -398,53 +388,15 @@ function createSourceMonitor(provider: string, source: SelectedCaptureSourceConf
   };
 }
 
-function createChunkText(events: TranscriptEvent[]): string {
-  const segments: Array<Pick<TranscriptEvent, "sourceId" | "sourceName"> & { text: string; }> = [];
-
-  for (const event of events) {
-    const text = normalizeChunkEventText(event.text);
-    if (!text) {
-      continue;
-    }
-
-    const existingIndex = event.replaceLast
-      ? findPendingSegmentIndex(segments, event.sourceId)
-      : -1;
-    if (existingIndex >= 0) {
-      segments[existingIndex] = {
-        ...segments[existingIndex],
-        text: mergeTranscriptText(segments[existingIndex].text, text)
-      };
-      continue;
-    }
-
-    segments.push({
-      sourceId: event.sourceId,
-      sourceName: event.sourceName,
-      text
-    });
-  }
-
+function createChunkText(segments: CommittedTranscriptSegment[]): string {
   return segments
-    .map((event) => `[${event.sourceName}] ${event.text}`)
+    .map((segment) => `[${segment.sourceName}] ${normalizeTranscriptLineText(segment.text)}`)
+    .filter((line) => !line.endsWith("] "))
     .join("\n")
     .trim();
 }
 
-function findPendingSegmentIndex(
-  segments: Array<Pick<TranscriptEvent, "sourceId" | "sourceName"> & { text: string; }>,
-  sourceId: string
-): number {
-  for (let index = segments.length - 1; index >= 0; index -= 1) {
-    if (segments[index].sourceId === sourceId) {
-      return index;
-    }
-  }
-
-  return -1;
-}
-
-function normalizeChunkEventText(text: string): string {
+function normalizeTranscriptLineText(text: string): string {
   const normalized = text.replace(/\s+/g, " ").trim();
   if (!normalized) {
     return "";
@@ -455,44 +407,6 @@ function normalizeChunkEventText(text: string): string {
   }
 
   return normalized;
-}
-
-function findOverlapLength(previous: string, next: string): number {
-  const previousLower = previous.toLowerCase();
-  const nextLower = next.toLowerCase();
-  const limit = Math.min(previousLower.length, nextLower.length);
-
-  for (let length = limit; length >= 1; length -= 1) {
-    if (previousLower.slice(-length) === nextLower.slice(0, length)) {
-      return length;
-    }
-  }
-
-  return 0;
-}
-
-function mergeTranscriptText(previous: string, next: string): string {
-  if (!previous) {
-    return next;
-  }
-  if (!next) {
-    return previous;
-  }
-
-  if (previous === next || previous.endsWith(next)) {
-    return previous;
-  }
-  if (next.startsWith(previous) || next.includes(previous)) {
-    return next;
-  }
-
-  const overlap = findOverlapLength(previous, next);
-  const minimumUsefulOverlap = Math.max(8, Math.floor(Math.min(previous.length, next.length) * 0.5));
-  if (overlap >= minimumUsefulOverlap) {
-    return `${previous}${next.slice(overlap)}`.trim();
-  }
-
-  return `${previous} ${next}`.replace(/\s+/g, " ").trim();
 }
 
 function shouldPreserveTopicStateOnLowSignal(currentState: TopicState, nextState: TopicState): boolean {
@@ -896,8 +810,7 @@ export class AppService {
       analysisProvider: this.config.analysisProvider,
       captureSources: selectedSources.map(selectedSourceFromDescriptor),
       status: "active",
-      latestTranscriptTail: [],
-      visibleTranscriptEvents: [],
+      transcript: createEmptyTranscriptAssemblerState(),
       displayTranscript: createEmptyDisplayTranscript(),
       latestAnalysisAt: null,
       proposedMarkdownPath: artifacts.proposedMarkdownPath,
@@ -910,7 +823,6 @@ export class AppService {
       document,
       topics,
       chunks: [],
-      pendingTranscriptEvents: [],
       analyses: [],
       suggestions: createEmptySuggestions(),
       livePrompts: [],
@@ -951,14 +863,14 @@ export class AppService {
       throw new Error("Finished sessions cannot be resumed.");
     }
 
-    loaded.visibleTranscriptEvents ??= [];
-    loaded.displayTranscript ??= createEmptyDisplayTranscript();
+    loaded.transcript ??= createEmptyTranscriptAssemblerState();
+    loaded.displayTranscript = buildDisplayTranscript(loaded.transcript);
     loaded.captureSources = normalizeCaptureSources(loaded.captureSources);
     loaded.recordedAudioPaths ??= {};
     loaded.livePrompts ??= [];
     loaded.researchItems ??= [];
     for (const item of loaded.researchItems) {
-      item.triggerEventId ??= item.transcriptLines[0]?.eventId ?? null;
+      item.triggerSegmentId ??= item.transcriptLines[0]?.segmentId ?? null;
     }
     loaded.sessionSummary ??= createEmptySessionSummary();
     loaded.revisitableThemes ??= [];
@@ -978,6 +890,7 @@ export class AppService {
 
     loaded.status = "active";
     this.activeSession = loaded;
+    await this.rebuildActiveSessionTranscriptState();
     await this.resumeResearchState();
     await this.refreshCaptureSourcesAndMonitors();
     await this.writeSessionArtifacts();
@@ -1237,6 +1150,29 @@ export class AppService {
     }
   }
 
+  private async rebuildActiveSessionTranscriptState(): Promise<void> {
+    if (!this.activeSession) {
+      return;
+    }
+
+    const hypotheses = await this.fileStore.readJsonl<RawTranscriptHypothesis>(this.activeSession.id, "transcript.events.jsonl");
+    const transcript = rebuildTranscriptAssemblerState(hypotheses, {
+      recentLimit: this.config.transcriptTailSize,
+      idleCommitMs: TRANSCRIPT_IDLE_COMMIT_MS
+    });
+    forceCommitAllTranscriptDrafts(transcript, this.activeSession.endedAt ?? nowIso());
+    this.activeSession.transcript = transcript;
+    this.refreshActiveSessionDisplayTranscript();
+
+    const committedContent = transcript.committedSegments
+      .map((segment) => JSON.stringify(segment))
+      .join("\n");
+    await this.fileStore.writeFile(
+      path.join(this.fileStore.sessionDir(this.activeSession.id), "transcript.committed.jsonl"),
+      committedContent ? `${committedContent}\n` : ""
+    );
+  }
+
   private async finalizeOverdueResearchCapture(timestamp: string): Promise<void> {
     const item = this.getCapturingResearchItem();
     if (!item) {
@@ -1248,57 +1184,45 @@ export class AppService {
     }
   }
 
-  private async processResearchEvent(event: TranscriptEvent): Promise<void> {
+  private async processResearchSegment(segment: CommittedTranscriptSegment): Promise<void> {
     if (!this.activeSession) {
       return;
     }
 
-    const normalizedText = normalizeChunkEventText(event.text);
+    const normalizedText = normalizeTranscriptLineText(segment.text);
     const normalizedTriggerText = normalizeResearchTriggerPhrase(normalizedText);
     const triggerMatch = normalizedText.length > 0
-      ? findResearchTriggerMatch(event.text, normalizedTriggerText, this.config.researchTriggerPhrases)
+      ? findResearchTriggerMatch(segment.text, normalizedTriggerText, this.config.researchTriggerPhrases)
       : null;
     let activeItem = this.getCapturingResearchItem();
 
-    const isSameOpeningReplacement = Boolean(
-      activeItem &&
-      event.replaceLast &&
-      activeItem.triggerSourceId === event.sourceId &&
-      activeItem.triggerEventId === event.id
-    );
-
     if (triggerMatch) {
-      if (activeItem && !isSameOpeningReplacement) {
-        const prefixEvent = createResearchEventSlice(event, triggerMatch.prefixText);
-        this.appendEventToResearchItem(activeItem, prefixEvent);
-        await this.finalizeCapturingResearchItem(event.timestamp);
+      if (activeItem) {
+        const prefixSegment = createResearchSegmentSlice(segment, triggerMatch.prefixText);
+        this.appendSegmentToResearchItem(activeItem, prefixSegment);
+        await this.finalizeCapturingResearchItem(segment.startedAt);
         activeItem = null;
       }
 
       if (!activeItem) {
-        activeItem = this.startResearchCapture(event, triggerMatch.triggerPhrase);
+        activeItem = this.startResearchCapture(segment, triggerMatch.triggerPhrase);
       }
 
-      this.appendEventToResearchItem(activeItem, createResearchEventSlice(event, event.text.slice(triggerMatch.startIndex)));
+      this.appendSegmentToResearchItem(activeItem, createResearchSegmentSlice(segment, segment.text.slice(triggerMatch.startIndex)));
       return;
     }
 
     if (activeItem) {
-      if (isSameOpeningReplacement) {
-        this.appendEventToResearchItem(activeItem, createResearchEventSlice(event, ""));
-        return;
-      }
-
-      this.appendEventToResearchItem(activeItem, event);
+      this.appendSegmentToResearchItem(activeItem, segment);
     }
   }
 
-  private startResearchCapture(event: TranscriptEvent, triggerPhrase: string): ResearchItem {
+  private startResearchCapture(segment: CommittedTranscriptSegment, triggerPhrase: string): ResearchItem {
     if (!this.activeSession) {
       throw new Error("No active session.");
     }
 
-    const startedAt = event.timestamp;
+    const startedAt = segment.startedAt;
     const item: ResearchItem = {
       id: createResearchItemId(this.activeSession),
       status: "capturing",
@@ -1308,8 +1232,8 @@ export class AppService {
       finalizedAt: null,
       completedAt: null,
       lastUpdatedAt: startedAt,
-      triggerSourceId: event.sourceId,
-      triggerEventId: event.id,
+      triggerSourceId: segment.sourceId,
+      triggerSegmentId: segment.segmentId,
       question: "",
       transcript: "",
       transcriptLines: [],
@@ -1327,11 +1251,11 @@ export class AppService {
     return item;
   }
 
-  private appendEventToResearchItem(item: ResearchItem, event: TranscriptEvent): void {
-    item.transcriptLines = applyEventToResearchTranscriptLines(item.transcriptLines, event);
+  private appendSegmentToResearchItem(item: ResearchItem, segment: CommittedTranscriptSegment): void {
+    item.transcriptLines = applySegmentToResearchTranscriptLines(item.transcriptLines, segment);
     item.transcript = renderResearchTranscript(item.transcriptLines);
     item.question = extractResearchQuestion(item);
-    item.lastUpdatedAt = event.timestamp;
+    item.lastUpdatedAt = segment.startedAt;
   }
 
   private async finalizeCapturingResearchItem(finalizedAt = nowIso()): Promise<void> {
@@ -1742,7 +1666,7 @@ export class AppService {
           liveTranscriptPath: path.join(sessionDir, "live-transcript.txt")
         },
         {
-          onTranscript: async (event) => this.handleTranscriptEvent(event),
+          onHypothesis: async (hypothesis) => this.handleRawTranscriptHypothesis(hypothesis),
           onLevel: async (level) => this.updateSourceLevel(source.id, level),
           onError: async (error) => this.updateSourceError(source.id, error.message)
         }
@@ -1877,10 +1801,11 @@ export class AppService {
         return;
       }
 
-      await this.handleTranscriptEvent({
-        id: `evt_${Date.now().toString(36)}`,
+      await this.handleRawTranscriptHypothesis({
+        id: `raw_${Date.now().toString(36)}`,
         timestamp: endedAt,
         text,
+        operation: "final",
         sourceId: source.id,
         sourceName: source.name,
         sourceKind: source.kind
@@ -1893,40 +1818,71 @@ export class AppService {
     await next;
   }
 
-  private async handleTranscriptEvent(event: TranscriptEvent): Promise<void> {
+  private refreshActiveSessionDisplayTranscript(): void {
     if (!this.activeSession) {
       return;
     }
 
-    await this.finalizeOverdueResearchCapture(event.timestamp);
+    this.activeSession.displayTranscript = buildDisplayTranscript(this.activeSession.transcript);
+  }
 
-    this.activeSession.visibleTranscriptEvents.push({ ...event });
-    applyTranscriptDisplayEvent(this.activeSession.displayTranscript, event);
-
-    const lastPending = this.activeSession.pendingTranscriptEvents[this.activeSession.pendingTranscriptEvents.length - 1];
-    if (event.replaceLast && lastPending && lastPending.sourceId === event.sourceId && lastPending.id === event.id && !lastPending.chunkId) {
-      this.activeSession.pendingTranscriptEvents[this.activeSession.pendingTranscriptEvents.length - 1] = event;
-      let tailIndex = -1;
-      for (let index = this.activeSession.latestTranscriptTail.length - 1; index >= 0; index -= 1) {
-        const entry = this.activeSession.latestTranscriptTail[index];
-        if (entry.sourceId === event.sourceId && entry.id === event.id && !entry.chunkId) {
-          tailIndex = index;
-          break;
-        }
-      }
-      if (tailIndex >= 0) {
-        this.activeSession.latestTranscriptTail[tailIndex] = event;
-      } else {
-        this.activeSession.latestTranscriptTail.push(event);
-      }
-    } else {
-      this.activeSession.latestTranscriptTail.push(event);
-      this.activeSession.pendingTranscriptEvents.push(event);
+  private async recordCommittedSegments(segments: CommittedTranscriptSegment[]): Promise<void> {
+    if (!this.activeSession || segments.length === 0) {
+      return;
     }
 
-    this.activeSession.latestTranscriptTail = this.activeSession.latestTranscriptTail.slice(-this.config.transcriptTailSize);
-    await this.fileStore.appendJsonl(this.activeSession.id, "transcript.events.jsonl", event);
-    await this.processResearchEvent(event);
+    for (const segment of segments) {
+      await this.fileStore.appendJsonl(this.activeSession.id, "transcript.committed.jsonl", segment);
+    }
+  }
+
+  private pendingCommittedSegments(): CommittedTranscriptSegment[] {
+    if (!this.activeSession) {
+      return [];
+    }
+
+    return this.activeSession.transcript.committedSegments.filter((segment) => !segment.chunkId);
+  }
+
+  private markCommittedSegmentsConsumed(segments: CommittedTranscriptSegment[], chunkId: string): void {
+    for (const segment of segments) {
+      segment.chunkId = chunkId;
+    }
+  }
+
+  private async flushActiveTranscriptDrafts(timestamp: string): Promise<CommittedTranscriptSegment[]> {
+    if (!this.activeSession) {
+      return [];
+    }
+
+    const committedSegments = forceCommitAllTranscriptDrafts(this.activeSession.transcript, timestamp);
+    this.refreshActiveSessionDisplayTranscript();
+    await this.recordCommittedSegments(committedSegments);
+    for (const segment of committedSegments) {
+      await this.processResearchSegment(segment);
+    }
+    return committedSegments;
+  }
+
+  private async handleRawTranscriptHypothesis(hypothesis: RawTranscriptHypothesis): Promise<void> {
+    if (!this.activeSession) {
+      return;
+    }
+
+    await this.finalizeOverdueResearchCapture(hypothesis.timestamp);
+
+    const idleCommitted = commitIdleTranscriptDrafts(this.activeSession.transcript, hypothesis.timestamp, TRANSCRIPT_IDLE_COMMIT_MS);
+    const applied = applyRawTranscriptHypothesis(this.activeSession.transcript, hypothesis, {
+      recentLimit: this.config.transcriptTailSize
+    });
+    const committedSegments = [...idleCommitted, ...applied.committedSegments];
+    this.refreshActiveSessionDisplayTranscript();
+
+    await this.fileStore.appendJsonl(this.activeSession.id, "transcript.events.jsonl", hypothesis);
+    await this.recordCommittedSegments(committedSegments);
+    for (const segment of committedSegments) {
+      await this.processResearchSegment(segment);
+    }
 
     const chunk = this.buildChunk(false);
     if (chunk) {
@@ -1938,19 +1894,24 @@ export class AppService {
   }
 
   private buildChunk(force: boolean): TranscriptChunk | null {
-    if (!this.activeSession || this.activeSession.pendingTranscriptEvents.length === 0) {
+    if (!this.activeSession) {
+      return null;
+    }
+
+    const pendingSegments = this.pendingCommittedSegments();
+    if (pendingSegments.length === 0) {
       return null;
     }
 
     const thresholds = sensitivityDefaults[this.config.chunkSensitivity];
     const wordThreshold = this.runtimeConfig.chunkWordThreshold ?? thresholds.words;
     const timeThresholdSeconds = this.runtimeConfig.chunkTimeThresholdSeconds ?? thresholds.seconds;
-    const startedAt = Date.parse(this.activeSession.pendingTranscriptEvents[0].timestamp);
-    const endedAt = Date.parse(this.activeSession.pendingTranscriptEvents[this.activeSession.pendingTranscriptEvents.length - 1].timestamp);
-    const text = createChunkText(this.activeSession.pendingTranscriptEvents);
+    const startedAt = Date.parse(pendingSegments[0].startedAt);
+    const endedAt = Date.parse(pendingSegments[pendingSegments.length - 1].endedAt);
+    const text = createChunkText(pendingSegments);
     if (!text) {
       if (force) {
-        this.activeSession.pendingTranscriptEvents.splice(0);
+        this.markCommittedSegmentsConsumed(pendingSegments, `skip_${this.activeSession.chunks.length + 1}`);
       }
       return null;
     }
@@ -1961,7 +1922,7 @@ export class AppService {
     const sentenceThreshold = sentenceCompletionWordThresholds[this.config.chunkSensitivity];
 
     if (force && meaningfulWords < 5) {
-      this.activeSession.pendingTranscriptEvents.splice(0);
+      this.markCommittedSegmentsConsumed(pendingSegments, `skip_${this.activeSession.chunks.length + 1}`);
       return null;
     }
 
@@ -1969,19 +1930,16 @@ export class AppService {
       return null;
     }
 
-    const events = this.activeSession.pendingTranscriptEvents.splice(0);
     const chunkId = createChunkId(this.activeSession);
-    for (const event of events) {
-      event.chunkId = chunkId;
-    }
+    this.markCommittedSegmentsConsumed(pendingSegments, chunkId);
 
     const chunk: TranscriptChunk = {
       id: chunkId,
-      startedAt: events[0].timestamp,
-      endedAt: events[events.length - 1].timestamp,
+      startedAt: pendingSegments[0].startedAt,
+      endedAt: pendingSegments[pendingSegments.length - 1].endedAt,
       text,
       wordCount: words,
-      eventIds: events.map((event) => event.id)
+      segmentIds: pendingSegments.map((segment) => segment.segmentId)
     };
 
     this.activeSession.chunks.push(chunk);
@@ -1989,6 +1947,9 @@ export class AppService {
   }
 
   private async finalizePendingChunk(analyze: boolean): Promise<void> {
+    if (this.activeSession) {
+      await this.flushActiveTranscriptDrafts(this.activeSession.endedAt ?? nowIso());
+    }
     const chunk = this.buildChunk(true);
     if (!chunk || !this.activeSession) {
       return;
@@ -2507,6 +2468,7 @@ export class AppService {
 
     this.refreshRevisitableThemeStatuses(nowIso(), this.activeSession.passCount);
     this.activeSession.sessionSummary = deriveSessionSummary(this.activeSession, nowIso());
+    this.refreshActiveSessionDisplayTranscript();
 
     const proposedMarkdown = buildProposedMarkdown(this.activeSession);
     await this.fileStore.writeProposedMarkdown(this.activeSession, proposedMarkdown);

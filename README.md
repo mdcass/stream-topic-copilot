@@ -138,11 +138,19 @@ Most useful files:
 - `session-recap.json`
 - `session-summary.json`
 - `session-recap.md`
+- `transcript.committed.jsonl`
 - `transcript.chunks.jsonl`
 - `analysis.responses.jsonl`
 - `research.requests.jsonl`
 - `research.responses.jsonl`
 - `session.json`
+
+Transcript artifacts now split into two layers:
+
+- `transcript.events.jsonl`: raw provider hypotheses, including revisions and markers
+- `transcript.committed.jsonl`: committed transcript segments produced by the transcript assembler
+
+Chunking, research capture, and recap generation operate on committed transcript segments. The live UI still shows active draft text separately.
 
 Triggered research cards use the configured `researchTriggerPhrases` list from app config. A phrase can fire either at the start of a transcript line or after a strong clause boundary such as `.`, `?`, `!`, `,`, `;`, `:`, or a spaced dash. Matching stays conservative: the app requires word boundaries and does not auto-expand `"need to research"` into `"I need to research"` unless that exact phrase is configured. When a trigger fires, the app captures up to 60 seconds of follow-up transcript, runs a focused research prompt, and shows the result as a dismissible card on the Live tab.
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { buildAnalysisPrompt, buildResearchPrompt } from "../src/server/domain/analysis/promptBuilder.js";
+import { createEmptyTranscriptAssemblerState } from "../src/server/domain/transcript/assembler.js";
 import { createEmptyDisplayTranscript } from "../src/server/domain/transcript/display.js";
 import { parseTopicsMarkdown } from "../src/server/domain/topics/markdownParser.js";
 import {
@@ -48,8 +49,7 @@ Streaming gameplay of TerraFirmaGreg in Minecraft.
       { id: "src_app", kind: "native-app-audio", name: "Discord" }
     ],
     status: "active",
-    latestTranscriptTail: [],
-    visibleTranscriptEvents: [],
+    transcript: createEmptyTranscriptAssemblerState(),
     displayTranscript: createEmptyDisplayTranscript(),
     latestAnalysisAt: null,
     proposedMarkdownPath: "/tmp/proposed-final.md",
@@ -62,7 +62,6 @@ Streaming gameplay of TerraFirmaGreg in Minecraft.
     document,
     topics,
     chunks: [],
-    pendingTranscriptEvents: [],
     analyses: [],
     suggestions: {
       activeTopics: [],
@@ -95,7 +94,7 @@ describe("analysis prompt builder", () => {
       endedAt: "2026-03-14T09:00:10.000Z",
       text: "[Streamer Mic] I finally started the new PC build.\n[Discord] party chat reacted to the cooling issue.",
       wordCount: 18,
-      eventIds: ["evt_1", "evt_2"]
+      segmentIds: ["seg_1", "seg_2"]
     };
     const config: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
@@ -133,7 +132,7 @@ describe("analysis prompt builder", () => {
       endedAt: "2026-03-14T09:00:01.000Z",
       text: "[Streamer Mic] Quick recap of the last stream.",
       wordCount: 8,
-      eventIds: ["evt_0"]
+      segmentIds: ["seg_0"]
     });
     const chunk: TranscriptChunk = {
       id: "chunk_001",
@@ -141,7 +140,7 @@ describe("analysis prompt builder", () => {
       endedAt: "2026-03-14T09:00:10.000Z",
       text: "[Streamer Mic] I finally started the new PC build.",
       wordCount: 10,
-      eventIds: ["evt_1"]
+      segmentIds: ["seg_1"]
     };
     session.chunks.push(chunk);
     const config: AppConfig = {
@@ -204,7 +203,7 @@ describe("analysis prompt builder", () => {
       endedAt: "2026-03-14T09:00:16.000Z",
       text: "[Streamer Mic] I should probably come back to that cooling frustration later.",
       wordCount: 12,
-      eventIds: ["evt_1"]
+      segmentIds: ["seg_1"]
     };
 
     const prompt = buildAnalysisPrompt(session, chunk, {
@@ -253,7 +252,7 @@ describe("analysis prompt builder", () => {
       question: "why does the game go black and white at night?",
       transcript: "[Streamer Mic] Now I'm wondering why the game goes black and white at night.",
       transcriptLines: [{
-        eventId: "evt_research_1",
+        segmentId: "seg_research_1",
         sourceId: "src_mic",
         sourceName: "Streamer Mic",
         text: "Now I'm wondering why the game goes black and white at night."

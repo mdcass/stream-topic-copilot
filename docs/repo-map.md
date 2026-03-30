@@ -7,8 +7,9 @@ Stream Topic Copilot is a local-only stream companion for managing a markdown to
 ## Main Runtime Surfaces
 
 - `src/server/index.ts`: process entrypoint and provider wiring
-- `src/server/appService.ts`: session lifecycle, config updates, transcript chunking, analysis application, and artifact writes
+- `src/server/appService.ts`: session lifecycle, config updates, transcript assembly/chunking, analysis application, and artifact writes
 - `src/server/domain/topics/markdownParser.ts`: supporting markdown parsing, including the required `# Context` block
+- `src/server/domain/transcript/assembler.ts`: raw-hypothesis to committed-segment assembly
 - `src/server/app.ts`: HTTP API and static asset serving
 - `src/ui/main.js`: single-page UI for config, live session control, and history
 
@@ -46,13 +47,23 @@ High-signal artifacts:
 - `session-recap.json`: best default source for “what happened?” and “what next?”
 - `session-summary.json`: short structured summary for the session
 - `session-recap.md`: markdown version of the recap
-- `transcript.chunks.jsonl`: transcript chunk history for evidence and drill-down
+- `transcript.events.jsonl`: raw provider hypothesis log, including revisions and markers
+- `transcript.committed.jsonl`: canonical committed transcript segments from the assembler
+- `transcript.chunks.jsonl`: chunk history derived from committed transcript segments
 - `analysis.responses.jsonl`: model output history
 - `research.requests.jsonl`: triggered research prompt inputs
 - `research.responses.jsonl`: triggered research model outputs
 - `session.json`: complete session snapshot
 
 Treat these as local artifacts, not committed source-of-truth project docs.
+
+Transcript flow is now split into three layers:
+
+1. providers emit raw transcript hypotheses
+2. the transcript assembler owns draft/revision/finalization logic
+3. application features consume committed transcript segments by default
+
+Research capture and chunking should not depend on provider revision details directly.
 
 ## Verification
 

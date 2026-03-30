@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import type { CaptureSourceDescriptor, RuntimeConfig, TranscriptEvent } from "../../domain/types.js";
+import type { CaptureSourceDescriptor, RawTranscriptHypothesis, RuntimeConfig } from "../../domain/types.js";
 import { classifyInputSource, groupLabelForInputSource } from "../../infra/inputSourceCatalog.js";
 import type { StartSttOptions, SttProvider, SttProviderHandlers, SttProviderSession } from "./providerTypes.js";
 
@@ -165,18 +165,20 @@ export class WhisperCppProvider implements SttProvider {
     this.lastPublishedText = cleaned;
     this.lastPublishedAt = now;
 
-    const event: TranscriptEvent = {
-      id: `evt_${now.toString(36)}`,
+    const hypothesis: RawTranscriptHypothesis = {
+      id: `raw_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
       timestamp: new Date().toISOString(),
       text: cleaned,
       sourceId: source.id,
       sourceName: source.name,
       sourceKind: source.kind,
-      replaceLast
+      operation: (/^(?:\[[^\]]+\]|\([^)]+\))$/).test(cleaned)
+        ? "marker"
+        : (replaceLast ? "revise" : "start")
     };
 
     void handlers.onLevel(Math.min(1, Math.max(0.05, cleaned.length / 160)));
-    void handlers.onTranscript(event);
+    void handlers.onHypothesis(hypothesis);
   }
 
   async transcribeFile(audioPath: string): Promise<string> {

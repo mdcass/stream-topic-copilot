@@ -175,17 +175,58 @@ export interface TopicRecord extends ParsedTopic {
   lastUpdatedAt: string | null;
 }
 
-export interface TranscriptEvent {
+export type RawTranscriptOperation = "start" | "revise" | "final" | "marker";
+
+export interface RawTranscriptHypothesis {
   id: string;
   timestamp: string;
   text: string;
   sourceId: string;
   sourceName: string;
   sourceKind: CaptureSourceKind;
+  operation: RawTranscriptOperation;
+  providerUtteranceId?: string | null;
   speakerHint?: string;
   confidence?: number;
+  stability?: number;
+  isFinal?: boolean;
+  utteranceBoundary?: boolean;
+  providerMetadata?: Record<string, boolean | number | string | null>;
+}
+
+export interface TranscriptDraft {
+  draftId: string;
+  sourceId: string;
+  sourceName: string;
+  sourceKind: CaptureSourceKind;
+  text: string;
+  startedAt: string;
+  lastUpdatedAt: string;
+  rawHypothesisIds: string[];
+  providerUtteranceId: string | null;
+  latestOperation: RawTranscriptOperation;
+  finalHint: boolean;
+}
+
+export interface CommittedTranscriptSegment {
+  segmentId: string;
+  sourceId: string;
+  sourceName: string;
+  sourceKind: CaptureSourceKind;
+  text: string;
+  startedAt: string;
+  endedAt: string;
+  committedAt: string;
+  rawHypothesisIds: string[];
+  providerUtteranceId: string | null;
   chunkId?: string;
-  replaceLast?: boolean;
+}
+
+export interface TranscriptAssemblerState {
+  recentRawHypotheses: RawTranscriptHypothesis[];
+  activeDrafts: TranscriptDraft[];
+  committedSegments: CommittedTranscriptSegment[];
+  revision: number;
 }
 
 export interface DisplayTranscriptLine {
@@ -195,15 +236,12 @@ export interface DisplayTranscriptLine {
   sourceId: string;
   sourceName: string;
   sourceKind: CaptureSourceKind;
-  muted: boolean;
+  draft: boolean;
 }
 
 export interface DisplayTranscriptState {
   committedLines: DisplayTranscriptLine[];
-  activeLine: DisplayTranscriptLine | null;
-  activeGroupTimestamp: string | null;
-  activeSourceId: string | null;
-  lastSpeechAt: string | null;
+  activeLines: DisplayTranscriptLine[];
   revision: number;
 }
 
@@ -213,7 +251,7 @@ export interface TranscriptChunk {
   endedAt: string;
   text: string;
   wordCount: number;
-  eventIds: string[];
+  segmentIds: string[];
 }
 
 export interface TopicStateChange {
@@ -255,7 +293,7 @@ export interface ResearchSource {
 }
 
 export interface ResearchTranscriptLine {
-  eventId: string | null;
+  segmentId: string | null;
   sourceId: string;
   sourceName: string;
   text: string;
@@ -271,7 +309,7 @@ export interface ResearchItem {
   completedAt: string | null;
   lastUpdatedAt: string;
   triggerSourceId: string | null;
-  triggerEventId?: string | null;
+  triggerSegmentId?: string | null;
   question: string;
   transcript: string;
   transcriptLines: ResearchTranscriptLine[];
@@ -334,8 +372,7 @@ export interface SessionSnapshot {
   analysisProvider: string;
   captureSources: SelectedCaptureSourceConfig[];
   status: SessionStatus;
-  latestTranscriptTail: TranscriptEvent[];
-  visibleTranscriptEvents: TranscriptEvent[];
+  transcript: TranscriptAssemblerState;
   displayTranscript: DisplayTranscriptState;
   latestAnalysisAt: string | null;
   proposedMarkdownPath: string;
@@ -348,7 +385,6 @@ export interface SessionSnapshot {
   document: ParsedTopicsDocument;
   topics: Record<string, TopicRecord>;
   chunks: TranscriptChunk[];
-  pendingTranscriptEvents: TranscriptEvent[];
   analyses: StoredAnalysisResult[];
   suggestions: SuggestionBuckets;
   livePrompts: LivePromptRecord[];

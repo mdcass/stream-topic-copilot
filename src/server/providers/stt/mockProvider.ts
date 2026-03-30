@@ -1,4 +1,4 @@
-import type { CaptureSourceDescriptor, TranscriptEvent } from "../../domain/types.js";
+import type { CaptureSourceDescriptor, RawTranscriptHypothesis } from "../../domain/types.js";
 import type { StartSttOptions, SttProvider, SttProviderHandlers, SttProviderSession } from "./providerTypes.js";
 
 export class MockSttProvider implements SttProvider {
@@ -62,17 +62,18 @@ export class MockSttProvider implements SttProvider {
           return;
         }
 
-        const event: TranscriptEvent = {
-          id: `evt_${Date.now().toString(36)}`,
+        const hypothesis: RawTranscriptHypothesis = {
+          id: `raw_${Date.now().toString(36)}`,
           timestamp: new Date().toISOString(),
           text,
+          operation: "final",
           sourceId: options.source.id,
           sourceName: options.source.name,
           sourceKind: options.source.kind
         };
 
         await handlers.onLevel(Math.min(1, Math.max(0.05, text.length / 120)));
-        await handlers.onTranscript(event);
+        await handlers.onHypothesis(hypothesis);
       }
     };
   }

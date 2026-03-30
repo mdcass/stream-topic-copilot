@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { createEmptyTranscriptAssemblerState } from "../src/server/domain/transcript/assembler.js";
 import { createEmptyDisplayTranscript } from "../src/server/domain/transcript/display.js";
 import { parseTopicsMarkdown } from "../src/server/domain/topics/markdownParser.js";
 import { buildProposedMarkdown } from "../src/server/domain/topics/proposedMarkdown.js";
@@ -38,8 +39,7 @@ function createSessionFromMarkdown(markdown: string): SessionSnapshot {
     analysisProvider: "mock",
     captureSources: [],
     status: "active",
-    latestTranscriptTail: [],
-    visibleTranscriptEvents: [],
+    transcript: createEmptyTranscriptAssemblerState(),
     displayTranscript: createEmptyDisplayTranscript(),
     latestAnalysisAt: null,
     proposedMarkdownPath: "/tmp/proposed-final.md",
@@ -52,7 +52,6 @@ function createSessionFromMarkdown(markdown: string): SessionSnapshot {
     document,
     topics,
     chunks: [],
-    pendingTranscriptEvents: [],
     analyses: [],
     suggestions: {
       activeTopics: [],

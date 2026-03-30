@@ -582,8 +582,8 @@ function buildTranscriptDisplayRows(session) {
 
   return [
     ...displayTranscript.committedLines,
-    ...(displayTranscript.activeLine ? [displayTranscript.activeLine] : [])
-  ].filter((line) => !line.muted && line.text.trim());
+    ...(displayTranscript.activeLines || [])
+  ].filter((line) => line.text.trim());
 }
 
 function animateTranscriptRow(row, mode = "insert") {
@@ -625,6 +625,9 @@ function badgeClassForSource(kind) {
 function createTranscriptRow(line) {
   const row = document.createElement("div");
   row.className = "transcript-footer-row";
+  if (line.draft) {
+    row.classList.add("transcript-footer-row-draft");
+  }
   row.textContent = line.text;
   return row;
 }

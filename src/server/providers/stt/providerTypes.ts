@@ -1,7 +1,7 @@
-import type { CaptureSourceDescriptor, TranscriptEvent } from "../../domain/types.js";
+import type { CaptureSourceDescriptor, RawTranscriptHypothesis } from "../../domain/types.js";
 
 export interface SttProviderHandlers {
-  onTranscript: (event: TranscriptEvent) => Promise<void>;
+  onHypothesis: (hypothesis: RawTranscriptHypothesis) => Promise<void>;
   onLevel: (level: number) => Promise<void>;
   onError: (error: Error) => Promise<void>;
 }

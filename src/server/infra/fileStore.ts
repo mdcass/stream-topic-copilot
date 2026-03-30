@@ -2,10 +2,12 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { rebuildDisplayTranscript } from "../domain/transcript/display.js";
+import { createEmptyTranscriptAssemblerState } from "../domain/transcript/assembler.js";
+import { buildDisplayTranscript } from "../domain/transcript/display.js";
 import type {
   AppConfig,
   HistoryEntry,
+  RawTranscriptHypothesis,
   ResearchItem,
   RuntimeConfig,
   SelectedCaptureSourceConfig,
@@ -102,15 +104,26 @@ export class FileStore {
     return target;
   }
 
+  async readJsonl<T>(sessionId: string, fileName: string): Promise<T[]> {
+    const target = path.join(this.sessionDir(sessionId), fileName);
+    try {
+      const content = await fs.readFile(target, "utf8");
+      return content
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as T);
+    } catch (error) {
+      return [];
+    }
+  }
+
   async loadSession(sessionId: string): Promise<SessionSnapshot | null> {
     try {
       const sessionPath = path.join(this.sessionDir(sessionId), "session.json");
       const content = await fs.readFile(sessionPath, "utf8");
       const session = normalizeLoadedSession(JSON.parse(content)) as SessionSnapshot;
-      session.visibleTranscriptEvents ??= [];
-      session.displayTranscript = rebuildDisplayTranscript(
-        session.visibleTranscriptEvents.length ? session.visibleTranscriptEvents : session.latestTranscriptTail
-      );
+      session.displayTranscript = buildDisplayTranscript(session.transcript);
       return session;
     } catch (error) {
       return null;
@@ -308,6 +321,7 @@ function normalizeLoadedSession(raw: Record<string, unknown>): SessionSnapshot {
   session.recordedAudioPaths ??= {};
   session.livePrompts ??= [];
   session.researchItems ??= [];
+  session.transcript ??= createEmptyTranscriptAssemblerState();
   session.sessionSummary ??= createEmptySessionSummary();
   session.revisitableThemes ??= [];
   session.sessionRecap ??= createEmptySessionRecap();
@@ -339,22 +353,6 @@ function normalizeLoadedSession(raw: Record<string, unknown>): SessionSnapshot {
     }])
   );
 
-  for (const event of session.visibleTranscriptEvents ?? session.latestTranscriptTail ?? []) {
-    event.sourceId ??= session.captureSources[0]?.id ?? "legacy-source";
-    event.sourceName ??= session.captureSources[0]?.name ?? "Legacy Source";
-    event.sourceKind ??= session.captureSources[0]?.kind ?? "microphone";
-  }
-  for (const event of session.latestTranscriptTail ?? []) {
-    event.sourceId ??= session.captureSources[0]?.id ?? "legacy-source";
-    event.sourceName ??= session.captureSources[0]?.name ?? "Legacy Source";
-    event.sourceKind ??= session.captureSources[0]?.kind ?? "microphone";
-  }
-  for (const event of session.pendingTranscriptEvents ?? []) {
-    event.sourceId ??= session.captureSources[0]?.id ?? "legacy-source";
-    event.sourceName ??= session.captureSources[0]?.name ?? "Legacy Source";
-    event.sourceKind ??= session.captureSources[0]?.kind ?? "microphone";
-  }
-
   session.researchItems = session.researchItems.map((item): ResearchItem => ({
     id: item.id,
     status: item.status,
@@ -371,7 +369,7 @@ function normalizeLoadedSession(raw: Record<string, unknown>): SessionSnapshot {
       ? item.transcriptLines
         .filter((line): line is ResearchItem["transcriptLines"][number] =>
           Boolean(line) &&
-          ("eventId" in line ? typeof line.eventId === "string" || line.eventId === null : true) &&
+          ("segmentId" in line ? typeof line.segmentId === "string" || line.segmentId === null : true) &&
           typeof line.sourceId === "string" &&
           typeof line.sourceName === "string" &&
           typeof line.text === "string"

@@ -128,12 +128,12 @@ class StreamingWhisperProvider implements SttProvider {
     };
   }
 
-  async emit(event: Parameters<SttProviderHandlers["onTranscript"]>[0]): Promise<void> {
+  async emit(event: Parameters<SttProviderHandlers["onHypothesis"]>[0]): Promise<void> {
     if (!this.handlers) {
       throw new Error("StreamingWhisperProvider has not been started.");
     }
 
-    await this.handlers.onTranscript(event);
+    await this.handlers.onHypothesis(event);
   }
 
   async transcribeFile(_audioPath: string): Promise<string> {
@@ -230,11 +230,11 @@ describe("app session flow", () => {
 
     const stateResponse = await request(app).get("/api/state").expect(200);
     expect(stateResponse.body.runtime.defaultProviders.analysis).toBe("mock");
-    expect(stateResponse.body.activeSession.latestTranscriptTail).toHaveLength(1);
-    expect(stateResponse.body.activeSession.visibleTranscriptEvents).toHaveLength(1);
-    expect(stateResponse.body.activeSession.latestTranscriptTail[0].sourceName).toBe("Mock Studio Mic");
-    expect(stateResponse.body.activeSession.displayTranscript.committedLines).toHaveLength(0);
-    expect(stateResponse.body.activeSession.displayTranscript.activeLine?.text).toContain("cooling issue");
+    expect(stateResponse.body.activeSession.transcript.recentRawHypotheses).toHaveLength(1);
+    expect(stateResponse.body.activeSession.transcript.recentRawHypotheses[0].sourceName).toBe("Mock Studio Mic");
+    expect(stateResponse.body.activeSession.displayTranscript.committedLines).toHaveLength(1);
+    expect(stateResponse.body.activeSession.displayTranscript.committedLines[0].text).toContain("cooling issue");
+    expect(stateResponse.body.activeSession.displayTranscript.activeLines).toHaveLength(0);
     expect(stateResponse.body.activeSession.analyses.length).toBeGreaterThanOrEqual(1);
 
     const sessionId = stateResponse.body.activeSession.id;
@@ -807,31 +807,40 @@ describe("app session flow", () => {
     const startedAt = Date.now();
 
     await whisperProvider.emit({
-      id: "evt_trigger",
+      id: "raw_trigger_1",
       timestamp: new Date(startedAt).toISOString(),
       text: "This is odd, I'm wondering why nights look",
+      operation: "start",
       sourceId: "stream-mic",
       sourceName: "Stream Mic",
-      sourceKind: "microphone",
-      replaceLast: false
+      sourceKind: "microphone"
     });
     await whisperProvider.emit({
-      id: "evt_trigger",
+      id: "raw_trigger_2",
       timestamp: new Date(startedAt + 200).toISOString(),
       text: "This is odd, I'm wondering why nights look desaturated.",
+      operation: "revise",
       sourceId: "stream-mic",
       sourceName: "Stream Mic",
-      sourceKind: "microphone",
-      replaceLast: true
+      sourceKind: "microphone"
     });
     await whisperProvider.emit({
-      id: "evt_followup",
+      id: "raw_followup_1",
       timestamp: new Date(startedAt + 4_000).toISOString(),
       text: "Maybe it's tied to cold exposure.",
+      operation: "start",
       sourceId: "stream-mic",
       sourceName: "Stream Mic",
-      sourceKind: "microphone",
-      replaceLast: false
+      sourceKind: "microphone"
+    });
+    await whisperProvider.emit({
+      id: "raw_followup_2",
+      timestamp: new Date(startedAt + 4_100).toISOString(),
+      text: "Maybe it's tied to cold exposure.",
+      operation: "final",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone"
     });
 
     const stateResponse = await request(app).get("/api/state").expect(200);
@@ -1081,7 +1090,7 @@ Streaming gameplay of TerraFirmaGreg in Minecraft.
       endedAt: "2026-03-14T09:00:05.000Z",
       text: "A delayed analysis failure should not crash after session teardown.",
       wordCount: 10,
-      eventIds: []
+      segmentIds: []
     });
 
     (service as unknown as { activeSession: null; }).activeSession = null;
@@ -1226,40 +1235,49 @@ esac
     const sessionId = startResponse.body.session.id;
 
     await whisperProvider.emit({
-      id: "evt_1",
+      id: "raw_1",
       timestamp: "2026-03-16T10:00:00.000Z",
       text: "Welcome along everyone, my name is Mike.",
+      operation: "final",
       sourceId: "stream-mic",
       sourceName: "Stream Mic",
-      sourceKind: "microphone",
-      replaceLast: true
+      sourceKind: "microphone"
     });
     await whisperProvider.emit({
-      id: "evt_2",
+      id: "raw_2",
       timestamp: "2026-03-16T10:00:06.000Z",
       text: "And this is Red Dead Redemption 2.",
+      operation: "start",
       sourceId: "stream-mic",
       sourceName: "Stream Mic",
-      sourceKind: "microphone",
-      replaceLast: true
+      sourceKind: "microphone"
     });
     await whisperProvider.emit({
-      id: "evt_3",
+      id: "raw_3",
       timestamp: "2026-03-16T10:00:12.000Z",
       text: "And this is Red Dead Redemption 2. And we are about to get a haircut.",
+      operation: "revise",
       sourceId: "stream-mic",
       sourceName: "Stream Mic",
-      sourceKind: "microphone",
-      replaceLast: true
+      sourceKind: "microphone"
     });
     await whisperProvider.emit({
-      id: "evt_4",
+      id: "raw_4",
       timestamp: "2026-03-16T10:00:18.000Z",
       text: "The first thing that I want to attempt is Sharpshooter 9, which I failed at miserably a couple of episodes ago.",
+      operation: "start",
       sourceId: "stream-mic",
       sourceName: "Stream Mic",
-      sourceKind: "microphone",
-      replaceLast: true
+      sourceKind: "microphone"
+    });
+    await whisperProvider.emit({
+      id: "raw_5",
+      timestamp: "2026-03-16T10:00:24.000Z",
+      text: "The first thing that I want to attempt is Sharpshooter 9, which I failed at miserably a couple of episodes ago.",
+      operation: "final",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone"
     });
 
     const sessionDir = path.join(runtimeConfig.sessionsDir, sessionId);
