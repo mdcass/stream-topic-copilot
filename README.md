@@ -76,6 +76,8 @@ npm run start
 - Default topic plan: `data/sample-topics.md`
 - Environment overrides: `.env`
 
+Provider selection now defaults to `.env` on startup. The app only reloads `sttProvider` and `analysisProvider` from `data/config.local.json` after an explicit in-app save marks those provider choices as local overrides.
+
 Important variables in `.env`:
 
 - `PORT`, `HOST`

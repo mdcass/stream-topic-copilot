@@ -61,8 +61,6 @@ describe("file store migrations", () => {
     await fs.writeFile(runtimeConfig.defaultConfigPath, JSON.stringify({
       markdownFilePath: "./sample-topics.md",
       captureSources: [],
-      sttProvider: "mock",
-      analysisProvider: "mock",
       chunkSensitivity: "high",
       visibleSuggestionCounts: {
         activeTopics: 2,
@@ -109,8 +107,6 @@ describe("file store migrations", () => {
         kind: "microphone",
         name: "Desk Mic"
       }],
-      sttProvider: "whisper",
-      analysisProvider: "codex",
       chunkSensitivity: "low",
       visibleSuggestionCounts: {
         activeTopics: 4,
@@ -132,9 +128,128 @@ describe("file store migrations", () => {
       kind: "microphone",
       name: "Desk Mic"
     }]);
-    expect(fromLocalOverride.sttProvider).toBe("whisper");
-    expect(fromLocalOverride.analysisProvider).toBe("codex");
+    expect(fromLocalOverride.sttProvider).toBe("mock");
+    expect(fromLocalOverride.analysisProvider).toBe("mock");
     expect(fromLocalOverride.chunkSensitivity).toBe("low");
+  });
+
+  it("keeps runtime providers when committed or legacy local config still says mock", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.sttProvider = "whisper";
+    runtimeConfig.analysisProvider = "codex";
+    const fileStore = new FileStore(runtimeConfig);
+    await fileStore.ensureProjectDirs();
+    await fs.writeFile(runtimeConfig.defaultConfigPath, JSON.stringify({
+      markdownFilePath: "./sample-topics.md",
+      captureSources: [],
+      sttProvider: "mock",
+      analysisProvider: "mock",
+      chunkSensitivity: "medium",
+      visibleSuggestionCounts: {
+        activeTopics: 3,
+        elaborationStarters: 3,
+        adjacentNextTopics: 3,
+        recoveryPrompts: 3,
+        offTopicObservations: 3
+      },
+      sessionResumePreference: "manual",
+      analysisAutoApplyThreshold: 0.8,
+      pollingIntervalMs: 2000,
+      transcriptTailSize: 30
+    }, null, 2));
+    await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
+      markdownFilePath: "./operator-topics.md",
+      captureSources: [],
+      sttProvider: "mock",
+      analysisProvider: "mock",
+      chunkSensitivity: "medium",
+      visibleSuggestionCounts: {
+        activeTopics: 3,
+        elaborationStarters: 3,
+        adjacentNextTopics: 3,
+        recoveryPrompts: 3,
+        offTopicObservations: 3
+      },
+      sessionResumePreference: "manual",
+      analysisAutoApplyThreshold: 0.8,
+      pollingIntervalMs: 2000,
+      transcriptTailSize: 30
+    }, null, 2));
+
+    const defaultConfig: AppConfig = {
+      markdownFilePath: path.join(runtimeConfig.dataDir, "sample-topics.md"),
+      captureSources: [],
+      sttProvider: "whisper",
+      analysisProvider: "codex",
+      chunkSensitivity: "medium",
+      visibleSuggestionCounts: {
+        activeTopics: 3,
+        elaborationStarters: 3,
+        adjacentNextTopics: 3,
+        recoveryPrompts: 3,
+        offTopicObservations: 3
+      },
+      sessionResumePreference: "manual",
+      analysisAutoApplyThreshold: 0.8,
+      pollingIntervalMs: 2000,
+      transcriptTailSize: 30
+    };
+
+    const loaded = await fileStore.loadConfig(defaultConfig);
+
+    expect(loaded.sttProvider).toBe("whisper");
+    expect(loaded.analysisProvider).toBe("codex");
+    expect(loaded.providerSelectionMode).toBeUndefined();
+  });
+
+  it("honors locally saved provider overrides when explicitly marked", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    const fileStore = new FileStore(runtimeConfig);
+    await fileStore.ensureProjectDirs();
+    await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
+      markdownFilePath: "./operator-topics.md",
+      captureSources: [],
+      sttProvider: "whisper",
+      analysisProvider: "codex",
+      providerSelectionMode: "local",
+      chunkSensitivity: "medium",
+      visibleSuggestionCounts: {
+        activeTopics: 3,
+        elaborationStarters: 3,
+        adjacentNextTopics: 3,
+        recoveryPrompts: 3,
+        offTopicObservations: 3
+      },
+      sessionResumePreference: "manual",
+      analysisAutoApplyThreshold: 0.8,
+      pollingIntervalMs: 2000,
+      transcriptTailSize: 30
+    }, null, 2));
+
+    const defaultConfig: AppConfig = {
+      markdownFilePath: path.join(runtimeConfig.dataDir, "sample-topics.md"),
+      captureSources: [],
+      sttProvider: "mock",
+      analysisProvider: "mock",
+      chunkSensitivity: "medium",
+      visibleSuggestionCounts: {
+        activeTopics: 3,
+        elaborationStarters: 3,
+        adjacentNextTopics: 3,
+        recoveryPrompts: 3,
+        offTopicObservations: 3
+      },
+      sessionResumePreference: "manual",
+      analysisAutoApplyThreshold: 0.8,
+      pollingIntervalMs: 2000,
+      transcriptTailSize: 30
+    };
+
+    const loaded = await fileStore.loadConfig(defaultConfig);
+
+    expect(loaded.sttProvider).toBe("whisper");
+    expect(loaded.analysisProvider).toBe("codex");
+    expect(loaded.providerSelectionMode).toBe("local");
   });
 
   it("migrates legacy microphoneId config into captureSources", async () => {

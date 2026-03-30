@@ -1,8 +1,6 @@
 {
   "markdownFilePath": "./sample-topics.md",
   "captureSources": [],
-  "sttProvider": "mock",
-  "analysisProvider": "mock",
   "chunkSensitivity": "medium",
   "visibleSuggestionCounts": {
     "activeTopics": 3,

@@ -30,10 +30,13 @@ export class FileStore {
 
   async loadConfig(defaultConfig: AppConfig): Promise<AppConfig> {
     await this.ensureProjectDirs();
-    let config = defaultConfig;
-
-    config = await this.loadConfigLayer(this.runtimeConfig.defaultConfigPath, config);
-    config = await this.loadConfigLayer(this.runtimeConfig.configPath, config);
+    const committedDefaults = await this.loadConfigLayer(this.runtimeConfig.defaultConfigPath, defaultConfig, {
+      providerFallback: defaultConfig
+    });
+    const config = await this.loadConfigLayer(this.runtimeConfig.configPath, committedDefaults, {
+      providerFallback: defaultConfig,
+      allowLocalProviderSelection: true
+    });
 
     return config;
   }
@@ -44,10 +47,17 @@ export class FileStore {
     await fs.writeFile(this.runtimeConfig.configPath, JSON.stringify(config, null, 2));
   }
 
-  private async loadConfigLayer(target: string, fallback: AppConfig): Promise<AppConfig> {
+  private async loadConfigLayer(
+    target: string,
+    fallback: AppConfig,
+    options: {
+      providerFallback: Pick<AppConfig, "sttProvider" | "analysisProvider">;
+      allowLocalProviderSelection?: boolean;
+    }
+  ): Promise<AppConfig> {
     try {
       const content = await fs.readFile(target, "utf8");
-      return normalizeLoadedConfig(fallback, JSON.parse(content), path.dirname(target));
+      return normalizeLoadedConfig(fallback, JSON.parse(content), path.dirname(target), options);
     } catch (error) {
       return fallback;
     }
@@ -223,10 +233,24 @@ function normalizeCaptureSources(value: unknown, fallbackMicrophoneId?: string |
   return [];
 }
 
-function normalizeLoadedConfig(defaultConfig: AppConfig, raw: Record<string, unknown>, configDir: string): AppConfig {
+function normalizeLoadedConfig(
+  defaultConfig: AppConfig,
+  raw: Record<string, unknown>,
+  configDir: string,
+  options: {
+    providerFallback: Pick<AppConfig, "sttProvider" | "analysisProvider">;
+    allowLocalProviderSelection?: boolean;
+  }
+): AppConfig {
+  const {
+    sttProvider: _sttProvider,
+    analysisProvider: _analysisProvider,
+    providerSelectionMode: _providerSelectionMode,
+    ...rest
+  } = raw;
   const normalized = {
     ...defaultConfig,
-    ...raw,
+    ...rest,
     captureSources: normalizeCaptureSources(raw.captureSources, typeof raw.microphoneId === "string" ? raw.microphoneId : null)
   } as AppConfig;
 
@@ -234,6 +258,20 @@ function normalizeLoadedConfig(defaultConfig: AppConfig, raw: Record<string, unk
     normalized.markdownFilePath = path.isAbsolute(raw.markdownFilePath)
       ? raw.markdownFilePath
       : path.resolve(configDir, raw.markdownFilePath);
+  }
+
+  normalized.sttProvider = options.providerFallback.sttProvider;
+  normalized.analysisProvider = options.providerFallback.analysisProvider;
+  delete normalized.providerSelectionMode;
+
+  if (options.allowLocalProviderSelection && raw.providerSelectionMode === "local") {
+    normalized.providerSelectionMode = "local";
+    if (typeof raw.sttProvider === "string" && raw.sttProvider.trim().length > 0) {
+      normalized.sttProvider = raw.sttProvider;
+    }
+    if (typeof raw.analysisProvider === "string" && raw.analysisProvider.trim().length > 0) {
+      normalized.analysisProvider = raw.analysisProvider;
+    }
   }
 
   return normalized;

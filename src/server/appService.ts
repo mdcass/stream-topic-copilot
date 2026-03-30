@@ -654,6 +654,9 @@ export class AppService {
     this.config = {
       ...this.config,
       ...nextConfig,
+      providerSelectionMode: nextConfig.sttProvider !== undefined || nextConfig.analysisProvider !== undefined
+        ? "local"
+        : this.config.providerSelectionMode,
       captureSources: normalizeCaptureSources(nextConfig.captureSources ?? this.config.captureSources),
       visibleSuggestionCounts: {
         ...this.config.visibleSuggestionCounts,

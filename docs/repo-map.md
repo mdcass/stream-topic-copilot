@@ -24,6 +24,8 @@ Stream Topic Copilot is a local-only stream companion for managing a markdown to
 2. committed default config
 3. local operator config
 
+Provider wiring is special-cased: runtime `.env` values remain the startup default for `sttProvider` and `analysisProvider`, and `data/config.local.json` only overrides them after an explicit in-app save marks those as local provider selections. This avoids legacy mock config files silently downgrading real-provider setups.
+
 Relative `markdownFilePath` entries in config files resolve relative to the config file that declared them.
 
 ## Artifact Model

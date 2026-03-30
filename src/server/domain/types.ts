@@ -39,6 +39,7 @@ export interface AppConfig {
   captureSources: SelectedCaptureSourceConfig[];
   sttProvider: string;
   analysisProvider: string;
+  providerSelectionMode?: "local";
   chunkSensitivity: ChunkSensitivity;
   visibleSuggestionCounts: {
     activeTopics: number;
