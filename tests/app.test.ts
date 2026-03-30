@@ -491,7 +491,7 @@ describe("app session flow", () => {
     await request(app).post("/api/session/start").expect(200);
     await request(app)
       .post("/api/session/mock-transcript")
-      .send({ text: "Now I'm wondering why the game goes black and white at night." })
+      .send({ text: "I'm wondering why the game goes black and white at night." })
       .expect(200);
     await request(app)
       .post("/api/session/mock-transcript")
@@ -521,7 +521,7 @@ describe("app session flow", () => {
     expect(stateResponse.body.activeSession.researchItems.find((item: { id: string; }) => item.id === itemId).dismissedAt).toBeTruthy();
   });
 
-  it("closes the current research item and starts a new one when the trigger phrase is spoken again", async () => {
+  it("closes the current research item and starts a new one when a different trigger phrase is spoken again", async () => {
     const runtimeConfig = await createRuntimeConfig();
     runtimeConfig.chunkWordThreshold = 999;
     runtimeConfig.chunkTimeThresholdSeconds = 999;
@@ -585,11 +585,11 @@ describe("app session flow", () => {
     await request(app).post("/api/session/start").expect(200);
     await request(app)
       .post("/api/session/mock-transcript")
-      .send({ text: "Now I'm wondering why nights look desaturated." })
+      .send({ text: "I'm wondering why nights look desaturated." })
       .expect(200);
     await request(app)
       .post("/api/session/mock-transcript")
-      .send({ text: "Now I'm wondering whether it's tied to nutrition instead." })
+      .send({ text: "I need to research whether it's tied to nutrition instead." })
       .expect(200);
     await delay(10);
 
@@ -598,6 +598,9 @@ describe("app session flow", () => {
     expect(stateResponse.body.activeSession.researchItems).toHaveLength(2);
     expect(stateResponse.body.activeSession.researchItems[0].status).toBe("capturing");
     expect(stateResponse.body.activeSession.researchItems[1].status).toBe("ready");
+    expect(stateResponse.body.activeSession.researchItems[1].question).not.toContain("need to research");
+    expect(stateResponse.body.activeSession.researchItems[1].question).not.toContain("nutrition instead");
+    expect(stateResponse.body.activeSession.researchItems[0].triggerPhrase).toBe("need to research");
   });
 
   it("keeps failed research cards visible when the research run errors", async () => {
@@ -652,7 +655,7 @@ describe("app session flow", () => {
     await request(app).post("/api/session/start").expect(200);
     await request(app)
       .post("/api/session/mock-transcript")
-      .send({ text: "Now I'm wondering why the game goes black and white at night." })
+      .send({ text: "I'm wondering why the game goes black and white at night." })
       .expect(200);
 
     const finalizeResearch = (service as unknown as { finalizeCapturingResearchItem: () => Promise<void>; }).finalizeCapturingResearchItem.bind(service);

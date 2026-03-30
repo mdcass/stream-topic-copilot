@@ -99,7 +99,7 @@ describe("analysis prompt builder", () => {
     };
     const config: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: session.captureSources,
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -146,7 +146,7 @@ describe("analysis prompt builder", () => {
     session.chunks.push(chunk);
     const config: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: session.captureSources,
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -209,7 +209,7 @@ describe("analysis prompt builder", () => {
 
     const prompt = buildAnalysisPrompt(session, chunk, {
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: session.captureSources,
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -253,6 +253,7 @@ describe("analysis prompt builder", () => {
       question: "why does the game go black and white at night?",
       transcript: "[Streamer Mic] Now I'm wondering why the game goes black and white at night.",
       transcriptLines: [{
+        eventId: "evt_research_1",
         sourceId: "src_mic",
         sourceName: "Streamer Mic",
         text: "Now I'm wondering why the game goes black and white at night."
@@ -268,7 +269,7 @@ describe("analysis prompt builder", () => {
 
     const prompt = buildResearchPrompt(item, session, {
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: session.captureSources,
       sttProvider: "mock",
       analysisProvider: "mock",

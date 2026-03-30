@@ -77,7 +77,7 @@ describe("audio doctor", () => {
     const runtimeConfig = await createRuntimeConfig();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [{
         id: "Built-in Microphone",
         kind: "microphone",
@@ -134,7 +134,7 @@ esac
     const runtimeConfig = await createRuntimeConfig();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [{
         id: "BlackHole 2ch",
         kind: "system-mix",

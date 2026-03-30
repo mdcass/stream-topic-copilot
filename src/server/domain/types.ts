@@ -38,7 +38,7 @@ export interface SelectedCaptureSourceConfig {
 
 export interface AppConfig {
   markdownFilePath: string;
-  researchTriggerPhrase: string;
+  researchTriggerPhrases: string[];
   captureSources: SelectedCaptureSourceConfig[];
   sttProvider: string;
   analysisProvider: string;
@@ -255,6 +255,7 @@ export interface ResearchSource {
 }
 
 export interface ResearchTranscriptLine {
+  eventId: string | null;
   sourceId: string;
   sourceName: string;
   text: string;
@@ -483,7 +484,7 @@ export function createEmptySessionRecap(): SessionRecap {
 export function createDefaultAppConfig(markdownFilePath: string, runtime: RuntimeConfig): AppConfig {
   return {
     markdownFilePath,
-    researchTriggerPhrase: "Now I'm wondering",
+    researchTriggerPhrases: ["I'm wondering", "need to research"],
     captureSources: [],
     sttProvider: runtime.sttProvider,
     analysisProvider: runtime.analysisProvider,

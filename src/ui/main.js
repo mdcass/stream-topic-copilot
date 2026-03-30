@@ -95,7 +95,10 @@ function getSelectedCaptureSources() {
 function collectConfigFormValues() {
   return {
     markdownFilePath: byId("markdown-path").value,
-    researchTriggerPhrase: byId("research-trigger-phrase").value,
+    researchTriggerPhrases: byId("research-trigger-phrases").value
+      .split(/\r?\n/)
+      .map((value) => value.trim())
+      .filter(Boolean),
     captureSources: getSelectedCaptureSources(),
     sttProvider: byId("stt-provider").value,
     analysisProvider: byId("analysis-provider").value,
@@ -167,6 +170,14 @@ function formatSessionOffset(sessionStartedAt, isoTime) {
     return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
   }
 
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatCountdown(targetIsoTime) {
+  const remainingMs = Math.max(0, Date.parse(targetIsoTime) - Date.now());
+  const totalSeconds = Math.ceil(remainingMs / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
@@ -933,6 +944,7 @@ function createResearchRow(item) {
   meta.className = "small text-body-secondary";
   meta.textContent = [
     `Triggered ${formatRelativeFromNow(item.startedAt)}`,
+    item.status === "capturing" ? `analysis in ${formatCountdown(item.captureEndsAt)}` : null,
     item.completedAt ? `updated ${formatRelativeFromNow(item.completedAt)}` : null
   ].filter(Boolean).join(" · ");
   titleWrap.append(title, meta);
@@ -947,7 +959,7 @@ function createResearchRow(item) {
   const body = document.createElement("div");
   body.className = "small mt-2 text-body-emphasis";
   body.textContent = item.status === "capturing"
-    ? "Collecting transcript for research."
+    ? `Trigger detected from "${item.triggerPhrase}". Collecting transcript now. Research starts in ${formatCountdown(item.captureEndsAt)}.`
     : item.status === "pending"
       ? "Researching this question."
       : item.answer || item.error || "No answer available.";
@@ -1317,7 +1329,7 @@ function renderConfig(data) {
   const config = effectiveConfig(data);
 
   byId("markdown-path").value = config.markdownFilePath || "";
-  byId("research-trigger-phrase").value = config.researchTriggerPhrase || "";
+  byId("research-trigger-phrases").value = (config.researchTriggerPhrases || []).join("\n");
   renderGroupedCaptureSelect(data.captureSourceCatalog || [], config.captureSources || []);
   renderSelectedSourcesSummary(config.captureSources || []);
   fillSimpleSelect(byId("stt-provider"), data.runtime.availableProviders.stt, config.sttProvider);
@@ -1439,7 +1451,7 @@ function bindEvents() {
   });
 
   byId("markdown-path").addEventListener("input", markConfigDirty);
-  byId("research-trigger-phrase").addEventListener("input", markConfigDirty);
+  byId("research-trigger-phrases").addEventListener("input", markConfigDirty);
   byId("stt-provider").addEventListener("change", markConfigDirty);
   byId("analysis-provider").addEventListener("change", markConfigDirty);
   byId("chunk-sensitivity").addEventListener("change", markConfigDirty);

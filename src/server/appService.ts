@@ -66,6 +66,7 @@ const MAX_THEME_MOMENTS = 3;
 const THEME_DORMANT_AFTER_PASSES = 6;
 const THEME_DORMANT_AFTER_MS = 45 * 60 * 1000;
 const RESEARCH_CAPTURE_WINDOW_MS = 60_000;
+const DEFAULT_RESEARCH_TRIGGER_PHRASES = ["I'm wondering", "need to research"];
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -129,7 +130,12 @@ function normalizeResearchTriggerPhrase(value: string): string {
 function startsWithResearchTrigger(text: string, triggerPhrase: string): boolean {
   const normalizedText = normalizeResearchTriggerPhrase(text);
   const normalizedTrigger = normalizeResearchTriggerPhrase(triggerPhrase);
-  return normalizedTrigger.length > 0 && normalizedText.startsWith(normalizedTrigger);
+  if (normalizedTrigger.length === 0) {
+    return false;
+  }
+
+  return normalizedText.startsWith(normalizedTrigger) ||
+    (!normalizedTrigger.startsWith("i ") && normalizedText.startsWith(`i ${normalizedTrigger}`));
 }
 
 function buildTriggerTrimPattern(triggerPhrase: string): RegExp {
@@ -138,11 +144,35 @@ function buildTriggerTrimPattern(triggerPhrase: string): RegExp {
     return /^\s*/;
   }
 
-  return new RegExp(`^\\s*${tokens.join("[^a-zA-Z0-9]+")}[^a-zA-Z0-9]*`, "i");
+  const optionalLeadingPronoun = tokens[0] === "i" ? "" : "(?:i[^a-zA-Z0-9]+)?";
+  return new RegExp(`^\\s*${optionalLeadingPronoun}${tokens.join("[^a-zA-Z0-9]+")}[^a-zA-Z0-9]*`, "i");
 }
 
 function trimResearchTrigger(text: string, triggerPhrase: string): string {
   return text.replace(buildTriggerTrimPattern(triggerPhrase), "").trim();
+}
+
+function normalizeResearchTriggerPhrases(value: string[]): string[] {
+  const normalized = value
+    .map((phrase) => phrase.trim())
+    .filter(Boolean);
+
+  return normalized.length > 0 ? normalized : DEFAULT_RESEARCH_TRIGGER_PHRASES;
+}
+
+function matchingResearchTrigger(text: string, triggerPhrases: string[]): string | null {
+  const normalizedText = normalizeResearchTriggerPhrase(text);
+  const sortedTriggers = triggerPhrases
+    .slice()
+    .sort((left, right) => right.length - left.length);
+
+  for (const phrase of sortedTriggers) {
+    if (startsWithResearchTrigger(normalizedText, phrase)) {
+      return phrase;
+    }
+  }
+
+  return null;
 }
 
 function renderResearchTranscript(lines: ResearchTranscriptLine[]): string {
@@ -160,18 +190,19 @@ function applyEventToResearchTranscriptLines(lines: ResearchTranscriptLine[], ev
 
   const nextLines = lines.slice();
   const existingIndex = event.replaceLast
-    ? findPendingSegmentIndex(nextLines, event.sourceId)
+    ? nextLines.findIndex((line) => line.sourceId === event.sourceId && line.eventId === event.id)
     : -1;
 
   if (existingIndex >= 0) {
     nextLines[existingIndex] = {
       ...nextLines[existingIndex],
-      text: mergeTranscriptText(nextLines[existingIndex].text, text)
+      text
     };
     return nextLines;
   }
 
   nextLines.push({
+    eventId: event.id,
     sourceId: event.sourceId,
     sourceName: event.sourceName,
     text
@@ -738,7 +769,9 @@ export class AppService {
         ...(nextConfig.visibleSuggestionCounts ?? {})
       }
     };
-    this.config.researchTriggerPhrase = this.config.researchTriggerPhrase.trim() || createDefaultAppConfig(this.config.markdownFilePath, this.runtimeConfig).researchTriggerPhrase;
+    this.config.researchTriggerPhrases = normalizeResearchTriggerPhrases(
+      nextConfig.researchTriggerPhrases ?? this.config.researchTriggerPhrases
+    );
     await this.fileStore.saveConfig(this.config);
 
     await this.refreshCaptureSourcesAndMonitors();
@@ -1128,7 +1161,10 @@ export class AppService {
     }
 
     const normalizedText = normalizeChunkEventText(event.text);
-    const isTrigger = normalizedText.length > 0 && startsWithResearchTrigger(normalizedText, this.config.researchTriggerPhrase);
+    const matchedTrigger = normalizedText.length > 0
+      ? matchingResearchTrigger(normalizedText, this.config.researchTriggerPhrases)
+      : null;
+    const isTrigger = Boolean(matchedTrigger);
     let activeItem = this.getCapturingResearchItem();
 
     const isSameOpeningReplacement = Boolean(
@@ -1145,7 +1181,7 @@ export class AppService {
     }
 
     if (isTrigger && !activeItem) {
-      activeItem = this.startResearchCapture(event);
+      activeItem = this.startResearchCapture(event, matchedTrigger ?? normalizedText);
     }
 
     if (activeItem) {
@@ -1153,7 +1189,7 @@ export class AppService {
     }
   }
 
-  private startResearchCapture(event: TranscriptEvent): ResearchItem {
+  private startResearchCapture(event: TranscriptEvent, triggerPhrase: string): ResearchItem {
     if (!this.activeSession) {
       throw new Error("No active session.");
     }
@@ -1162,7 +1198,7 @@ export class AppService {
     const item: ResearchItem = {
       id: createResearchItemId(this.activeSession),
       status: "capturing",
-      triggerPhrase: this.config.researchTriggerPhrase,
+      triggerPhrase,
       startedAt,
       captureEndsAt: new Date(Date.parse(startedAt) + RESEARCH_CAPTURE_WINDOW_MS).toISOString(),
       finalizedAt: null,
@@ -1241,11 +1277,17 @@ export class AppService {
         if (this.activeSession?.id === sessionSnapshot.id) {
           const liveItem = this.activeSession.researchItems.find((item) => item.id === itemId);
           if (liveItem) {
+            const completedAt = nowIso();
             liveItem.status = "failed";
             liveItem.answered = false;
             liveItem.error = `Analysis provider ${sessionSnapshot.analysisProvider} does not support research.`;
-            liveItem.completedAt = nowIso();
+            liveItem.completedAt = completedAt;
             liveItem.lastUpdatedAt = liveItem.completedAt;
+            await this.fileStore.appendJsonl(sessionSnapshot.id, "research.responses.jsonl", {
+              recordedAt: completedAt,
+              itemId,
+              error: liveItem.error
+            });
             await this.writeSessionArtifacts();
           }
         }
@@ -1311,11 +1353,17 @@ export class AppService {
         }
 
         const completedAt = nowIso();
+        const message = error instanceof Error ? error.message : String(error);
         liveItem.status = "failed";
         liveItem.answered = false;
-        liveItem.error = error instanceof Error ? error.message : String(error);
+        liveItem.error = message;
         liveItem.completedAt = completedAt;
         liveItem.lastUpdatedAt = completedAt;
+        await this.fileStore.appendJsonl(sessionSnapshot.id, "research.responses.jsonl", {
+          recordedAt: completedAt,
+          itemId,
+          error: message
+        });
         await this.writeSessionArtifacts();
       }
     })().finally(() => {
@@ -1751,11 +1799,12 @@ export class AppService {
     applyTranscriptDisplayEvent(this.activeSession.displayTranscript, event);
 
     const lastPending = this.activeSession.pendingTranscriptEvents[this.activeSession.pendingTranscriptEvents.length - 1];
-    if (event.replaceLast && lastPending && lastPending.sourceId === event.sourceId && !lastPending.chunkId) {
+    if (event.replaceLast && lastPending && lastPending.sourceId === event.sourceId && lastPending.id === event.id && !lastPending.chunkId) {
+      this.activeSession.pendingTranscriptEvents[this.activeSession.pendingTranscriptEvents.length - 1] = event;
       let tailIndex = -1;
       for (let index = this.activeSession.latestTranscriptTail.length - 1; index >= 0; index -= 1) {
         const entry = this.activeSession.latestTranscriptTail[index];
-        if (entry.sourceId === event.sourceId && !entry.chunkId) {
+        if (entry.sourceId === event.sourceId && entry.id === event.id && !entry.chunkId) {
           tailIndex = index;
           break;
         }
@@ -1767,9 +1816,8 @@ export class AppService {
       }
     } else {
       this.activeSession.latestTranscriptTail.push(event);
+      this.activeSession.pendingTranscriptEvents.push(event);
     }
-
-    this.activeSession.pendingTranscriptEvents.push(event);
 
     this.activeSession.latestTranscriptTail = this.activeSession.latestTranscriptTail.slice(-this.config.transcriptTailSize);
     await this.fileStore.appendJsonl(this.activeSession.id, "transcript.events.jsonl", event);

@@ -47,5 +47,6 @@ describe("codex output schema file", () => {
     expect(schema.required).toContain("answered");
     expect(schema.$defs.researchSource.additionalProperties).toBe(false);
     expect(schema.$defs.researchSource.required).toEqual(["title", "url"]);
+    expect(schema.$defs.researchSource.properties.url.format).toBeUndefined();
   });
 });

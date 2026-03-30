@@ -61,7 +61,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.defaultConfigPath, JSON.stringify({
       markdownFilePath: "./sample-topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       chunkSensitivity: "high",
       visibleSuggestionCounts: {
@@ -79,7 +79,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: path.join(runtimeConfig.dataDir, "sample-topics.md"),
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -105,7 +105,7 @@ describe("file store migrations", () => {
 
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "./operator-topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [{
         id: "desk-mic",
         kind: "microphone",
@@ -145,7 +145,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.defaultConfigPath, JSON.stringify({
       markdownFilePath: "./sample-topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -164,7 +164,7 @@ describe("file store migrations", () => {
     }, null, 2));
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "./operator-topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -184,7 +184,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: path.join(runtimeConfig.dataDir, "sample-topics.md"),
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       sttProvider: "whisper",
       analysisProvider: "codex",
@@ -215,7 +215,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "./operator-topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       sttProvider: "whisper",
       analysisProvider: "codex",
@@ -236,7 +236,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: path.join(runtimeConfig.dataDir, "sample-topics.md"),
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -267,7 +267,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       microphoneId: "legacy-mic",
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -287,7 +287,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -320,7 +320,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [{
         id: "BlackHole 2ch",
         kind: "loopback-input",
@@ -344,7 +344,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
-      researchTriggerPhrase: "Now I'm wondering",
+      researchTriggerPhrases: ["Now I'm wondering"],
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -369,5 +369,54 @@ describe("file store migrations", () => {
       kind: "system-mix",
       name: "BlackHole 2ch"
     }]);
+  });
+
+  it("migrates a legacy single research trigger phrase into the new trigger list", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    const fileStore = new FileStore(runtimeConfig);
+    await fileStore.ensureProjectDirs();
+    await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
+      markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "I'm wondering",
+      captureSources: [],
+      sttProvider: "mock",
+      analysisProvider: "mock",
+      chunkSensitivity: "medium",
+      visibleSuggestionCounts: {
+        activeTopics: 3,
+        elaborationStarters: 3,
+        adjacentNextTopics: 3,
+        recoveryPrompts: 3,
+        offTopicObservations: 3
+      },
+      sessionResumePreference: "manual",
+      analysisAutoApplyThreshold: 0.8,
+      pollingIntervalMs: 2000,
+      transcriptTailSize: 30
+    }, null, 2));
+
+    const defaultConfig: AppConfig = {
+      markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrases: ["I'm wondering", "need to research"],
+      captureSources: [],
+      sttProvider: "mock",
+      analysisProvider: "mock",
+      chunkSensitivity: "medium",
+      visibleSuggestionCounts: {
+        activeTopics: 3,
+        elaborationStarters: 3,
+        adjacentNextTopics: 3,
+        recoveryPrompts: 3,
+        offTopicObservations: 3
+      },
+      sessionResumePreference: "manual",
+      analysisAutoApplyThreshold: 0.8,
+      pollingIntervalMs: 2000,
+      transcriptTailSize: 30
+    };
+
+    const loaded = await fileStore.loadConfig(defaultConfig);
+
+    expect(loaded.researchTriggerPhrases).toEqual(["I'm wondering"]);
   });
 });

@@ -144,7 +144,7 @@ Most useful files:
 - `research.responses.jsonl`
 - `session.json`
 
-Triggered research cards use the configured `researchTriggerPhrase` from app config. When the phrase is spoken at the start of a transcript line, the app captures up to 60 seconds of follow-up transcript, runs a focused research prompt, and shows the result as a dismissible card on the Live tab.
+Triggered research cards use the configured `researchTriggerPhrases` list from app config. When one of those phrases is spoken at the start of a transcript line, the app captures up to 60 seconds of follow-up transcript, runs a focused research prompt, and shows the result as a dismissible card on the Live tab.
 
 ## Repo Skill: Latest Session
 

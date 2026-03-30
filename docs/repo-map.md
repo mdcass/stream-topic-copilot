@@ -35,7 +35,7 @@ The supporting markdown contract is:
 2. a required `# Context` block with freeform prose
 3. the `##` topic sections
 
-`researchTriggerPhrase` lives in app config and drives the triggered deep-research card flow.
+`researchTriggerPhrases` lives in app config and drives the triggered deep-research card flow.
 
 ## Artifact Model
 

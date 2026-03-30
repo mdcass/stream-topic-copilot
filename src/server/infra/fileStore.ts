@@ -234,6 +234,22 @@ function normalizeCaptureSources(value: unknown, fallbackMicrophoneId?: string |
   return [];
 }
 
+function normalizeResearchTriggerPhrases(value: unknown, fallback: string[]): string[] {
+  if (Array.isArray(value)) {
+    const phrases = value
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    return phrases.length > 0 ? phrases : fallback;
+  }
+
+  if (typeof value === "string" && value.trim().length > 0) {
+    return [value.trim()];
+  }
+
+  return fallback;
+}
+
 function normalizeLoadedConfig(
   defaultConfig: AppConfig,
   raw: Record<string, unknown>,
@@ -252,17 +268,17 @@ function normalizeLoadedConfig(
   const normalized = {
     ...defaultConfig,
     ...rest,
-    captureSources: normalizeCaptureSources(raw.captureSources, typeof raw.microphoneId === "string" ? raw.microphoneId : null)
+    captureSources: normalizeCaptureSources(raw.captureSources, typeof raw.microphoneId === "string" ? raw.microphoneId : null),
+    researchTriggerPhrases: normalizeResearchTriggerPhrases(
+      raw.researchTriggerPhrases ?? raw.researchTriggerPhrase,
+      defaultConfig.researchTriggerPhrases
+    )
   } as AppConfig;
 
   if (typeof raw.markdownFilePath === "string" && raw.markdownFilePath.trim().length > 0) {
     normalized.markdownFilePath = path.isAbsolute(raw.markdownFilePath)
       ? raw.markdownFilePath
       : path.resolve(configDir, raw.markdownFilePath);
-  }
-
-  if (typeof raw.researchTriggerPhrase === "string" && raw.researchTriggerPhrase.trim().length > 0) {
-    normalized.researchTriggerPhrase = raw.researchTriggerPhrase.trim();
   }
 
   normalized.sttProvider = options.providerFallback.sttProvider;
@@ -355,6 +371,7 @@ function normalizeLoadedSession(raw: Record<string, unknown>): SessionSnapshot {
       ? item.transcriptLines
         .filter((line): line is ResearchItem["transcriptLines"][number] =>
           Boolean(line) &&
+          ("eventId" in line ? typeof line.eventId === "string" || line.eventId === null : true) &&
           typeof line.sourceId === "string" &&
           typeof line.sourceName === "string" &&
           typeof line.text === "string"
