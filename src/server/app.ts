@@ -117,6 +117,14 @@ export function createApp(service: AppService, publicDir: string, sessionsDir: s
     }
   });
 
+  app.post("/api/session/research/dismiss", async (request, response) => {
+    try {
+      response.json({ session: await service.dismissResearchItem(request.body.itemId) });
+    } catch (error) {
+      response.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
   app.post("/api/session/theme/dismiss", async (request, response) => {
     try {
       response.json({ session: await service.dismissRevisitableTheme(request.body.themeId) });

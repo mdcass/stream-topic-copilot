@@ -45,7 +45,8 @@ async function createRuntimeConfig(): Promise<RuntimeConfig> {
     sdlAudioDevicesHelper: path.join(rootDir, ".bin/sdl-audio-devices"),
     nativeSystemAudioHelper: path.join(rootDir, ".bin/native-system-audio-helper"),
     enableNativeSystemAudioCapture: false,
-    analysisSchemaPath: path.resolve("docs/scoping/codex-analysis-response-schema.json")
+    analysisSchemaPath: path.resolve("docs/scoping/codex-analysis-response-schema.json"),
+    researchSchemaPath: path.resolve("docs/scoping/codex-research-response-schema.json")
   };
 }
 
@@ -76,6 +77,7 @@ describe("audio doctor", () => {
     const runtimeConfig = await createRuntimeConfig();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [{
         id: "Built-in Microphone",
         kind: "microphone",
@@ -132,6 +134,7 @@ esac
     const runtimeConfig = await createRuntimeConfig();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [{
         id: "BlackHole 2ch",
         kind: "system-mix",

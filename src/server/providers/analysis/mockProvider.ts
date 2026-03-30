@@ -1,8 +1,10 @@
 import type { AnalysisProvider } from "./providerTypes.js";
-import type { CodexAnalysisResponse, CodexSessionRecapResponse } from "../../domain/analysis/schema.js";
+import type { CodexAnalysisResponse, CodexResearchResponse, CodexSessionRecapResponse } from "../../domain/analysis/schema.js";
 import type {
   AnalysisProviderResult,
   AnalysisRunInput,
+  ResearchProviderResult,
+  ResearchRunInput,
   SessionRecapProviderResult,
   SessionRecapRunInput
 } from "../../domain/types.js";
@@ -106,6 +108,22 @@ function buildMockRecap(input: SessionRecapRunInput): CodexSessionRecapResponse 
   };
 }
 
+function buildMockResearchResponse(input: ResearchRunInput): CodexResearchResponse {
+  return {
+    schemaVersion: "codexResearch.v1",
+    question: input.item.question,
+    answer: [
+      `Mock research answer for: ${input.item.question}`,
+      `Context: ${input.item.context || "No context provided."}`
+    ].join(" "),
+    answered: input.item.question.trim().length > 0,
+    sources: input.item.question.toLowerCase().includes("why") ? [{
+      title: "Mock Reference: Example Game Wiki",
+      url: "https://example.com/game-wiki"
+    }] : []
+  };
+}
+
 export class MockAnalysisProvider implements AnalysisProvider {
   readonly name = "mock";
 
@@ -120,6 +138,15 @@ export class MockAnalysisProvider implements AnalysisProvider {
 
   async generateSessionRecap(input: SessionRecapRunInput): Promise<SessionRecapProviderResult> {
     const response = buildMockRecap(input);
+    return {
+      response,
+      rawResponse: JSON.stringify(response, null, 2),
+      latencyMs: 10
+    };
+  }
+
+  async research(input: ResearchRunInput): Promise<ResearchProviderResult> {
+    const response = buildMockResearchResponse(input);
     return {
       response,
       rawResponse: JSON.stringify(response, null, 2),

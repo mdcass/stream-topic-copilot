@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildAnalysisPrompt } from "../src/server/domain/analysis/promptBuilder.js";
+import { buildAnalysisPrompt, buildResearchPrompt } from "../src/server/domain/analysis/promptBuilder.js";
 import { createEmptyDisplayTranscript } from "../src/server/domain/transcript/display.js";
 import { parseTopicsMarkdown } from "../src/server/domain/topics/markdownParser.js";
 import {
@@ -14,6 +14,10 @@ import {
 
 function createSession(): SessionSnapshot {
   const document = parseTopicsMarkdown(`# Stream Topics
+
+# Context
+
+Streaming gameplay of TerraFirmaGreg in Minecraft.
 
 ## Priority
 - [ ] New PC build <!-- id: tp_001 -->
@@ -67,6 +71,7 @@ function createSession(): SessionSnapshot {
       recoveryPrompts: []
     },
     livePrompts: [],
+    researchItems: [],
     offTopicObservations: [],
     sessionSummary: createEmptySessionSummary(),
     revisitableThemes: [],
@@ -94,6 +99,7 @@ describe("analysis prompt builder", () => {
     };
     const config: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: session.captureSources,
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -140,6 +146,7 @@ describe("analysis prompt builder", () => {
     session.chunks.push(chunk);
     const config: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: session.captureSources,
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -202,6 +209,7 @@ describe("analysis prompt builder", () => {
 
     const prompt = buildAnalysisPrompt(session, chunk, {
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: session.captureSources,
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -223,5 +231,65 @@ describe("analysis prompt builder", () => {
     expect(prompt).toContain("Build frustration");
     expect(prompt).toContain("Revisitable themes eligible for revival");
     expect(prompt).toContain("interviewerQuestions");
+  });
+
+  it("includes context, question, summary, and transcript for research runs", () => {
+    const session = createSession();
+    session.sessionSummary = {
+      updatedAt: "2026-03-14T09:00:10.000Z",
+      bullets: ["The stream is focused on TerraFirmaGreg survival mechanics."]
+    };
+
+    const item = {
+      id: "rq_001",
+      status: "pending" as const,
+      triggerPhrase: "Now I'm wondering",
+      startedAt: "2026-03-14T09:05:00.000Z",
+      captureEndsAt: "2026-03-14T09:06:00.000Z",
+      finalizedAt: "2026-03-14T09:06:00.000Z",
+      completedAt: null,
+      lastUpdatedAt: "2026-03-14T09:06:00.000Z",
+      triggerSourceId: "src_mic",
+      question: "why does the game go black and white at night?",
+      transcript: "[Streamer Mic] Now I'm wondering why the game goes black and white at night.",
+      transcriptLines: [{
+        sourceId: "src_mic",
+        sourceName: "Streamer Mic",
+        text: "Now I'm wondering why the game goes black and white at night."
+      }],
+      context: session.document.context.text,
+      sessionSummarySnapshot: session.sessionSummary,
+      answer: null,
+      answered: null,
+      sources: [],
+      error: null,
+      dismissedAt: null
+    };
+
+    const prompt = buildResearchPrompt(item, session, {
+      markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
+      captureSources: session.captureSources,
+      sttProvider: "mock",
+      analysisProvider: "mock",
+      chunkSensitivity: "medium",
+      visibleSuggestionCounts: {
+        activeTopics: 3,
+        elaborationStarters: 3,
+        adjacentNextTopics: 3,
+        recoveryPrompts: 3,
+        offTopicObservations: 3
+      },
+      sessionResumePreference: "manual",
+      analysisAutoApplyThreshold: 0.8,
+      pollingIntervalMs: 2000,
+      transcriptTailSize: 30
+    });
+
+    expect(prompt).toContain("Stream context");
+    expect(prompt).toContain("TerraFirmaGreg");
+    expect(prompt).toContain("Rolling session summary snapshot");
+    expect(prompt).toContain("black and white at night");
+    expect(prompt).toContain("Transcript span from the trigger onward");
   });
 });

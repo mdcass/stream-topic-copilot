@@ -1,4 +1,4 @@
-import type { AppConfig, SessionSnapshot, TranscriptChunk } from "../types.js";
+import type { AppConfig, ResearchItem, SessionSnapshot, TranscriptChunk } from "../types.js";
 
 function compactTopic(topic: SessionSnapshot["topics"][string]): Record<string, string | null> {
   return {
@@ -164,5 +164,36 @@ export function buildSessionRecapPrompt(session: SessionSnapshot, _config: AppCo
     "- otherThemesDiscussed should summarize organic themes outside the prepared plan.",
     "- poignantMoments should capture memorable beats, not exhaustive chronology.",
     "- futureFollowUps should suggest strong future discussion hooks."
+  ].join("\n");
+}
+
+export function buildResearchPrompt(item: ResearchItem, _session: SessionSnapshot, _config: AppConfig): string {
+  return [
+    "You are handling a focused research request for a local stream topic copilot.",
+    "Return strict JSON only that conforms to the supplied output schema.",
+    "Answer the streamer's question directly and concisely.",
+    "Keep the answer to one or two short paragraphs at most.",
+    "Include up to 5 sources as title/url pairs when external verification is useful.",
+    "If the answer can be given confidently without external sources, sources may be empty.",
+    "Set answered=false only when the question cannot be answered usefully from the available context.",
+    "",
+    "Stream context:",
+    item.context,
+    "",
+    "Rolling session summary snapshot:",
+    JSON.stringify(item.sessionSummarySnapshot, null, 2),
+    "",
+    "Question:",
+    item.question,
+    "",
+    "Transcript span from the trigger onward:",
+    item.transcript,
+    "",
+    "Required behavior:",
+    "- Preserve the user's apparent intent and terminology.",
+    "- Do not exceed two short paragraphs in answer.",
+    "- sources must be an array of { title, url } objects only.",
+    "- Prefer high-signal sources over many sources.",
+    "- Do not mention missing sources unless it materially affects the answer."
   ].join("\n");
 }

@@ -92,6 +92,7 @@ export function loadRuntimeConfig(): RuntimeConfig {
     sdlAudioDevicesHelper: resolveFromRoot(process.env.SDL_AUDIO_DEVICES_HELPER, "./.bin/sdl-audio-devices"),
     nativeSystemAudioHelper: resolveFromRoot(process.env.NATIVE_SYSTEM_AUDIO_HELPER, "./.bin/native-system-audio-helper"),
     enableNativeSystemAudioCapture: parseBoolean(process.env.ENABLE_NATIVE_SYSTEM_AUDIO_CAPTURE, false),
-    analysisSchemaPath: resolveFromRoot(undefined, "./docs/scoping/codex-analysis-response-schema.json")
+    analysisSchemaPath: resolveFromRoot(undefined, "./docs/scoping/codex-analysis-response-schema.json"),
+    researchSchemaPath: resolveFromRoot(undefined, "./docs/scoping/codex-research-response-schema.json")
   };
 }

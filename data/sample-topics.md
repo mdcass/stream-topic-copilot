@@ -1,5 +1,9 @@
 # Stream Topics
 
+# Context
+
+Streaming gameplay and looking for strong talking points while reacting to what happens live.
+
 ## Priority
 - [ ] New PC build <!-- id: tp_001 -->
   - Cooling issue <!-- id: tp_001_a -->

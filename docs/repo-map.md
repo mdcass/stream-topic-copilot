@@ -8,6 +8,7 @@ Stream Topic Copilot is a local-only stream companion for managing a markdown to
 
 - `src/server/index.ts`: process entrypoint and provider wiring
 - `src/server/appService.ts`: session lifecycle, config updates, transcript chunking, analysis application, and artifact writes
+- `src/server/domain/topics/markdownParser.ts`: supporting markdown parsing, including the required `# Context` block
 - `src/server/app.ts`: HTTP API and static asset serving
 - `src/ui/main.js`: single-page UI for config, live session control, and history
 
@@ -28,6 +29,14 @@ Provider wiring is special-cased: runtime `.env` values remain the startup defau
 
 Relative `markdownFilePath` entries in config files resolve relative to the config file that declared them.
 
+The supporting markdown contract is:
+
+1. a title block such as `# Stream Topics`
+2. a required `# Context` block with freeform prose
+3. the `##` topic sections
+
+`researchTriggerPhrase` lives in app config and drives the triggered deep-research card flow.
+
 ## Artifact Model
 
 Per-session outputs live under `sessions/<session-id>/`.
@@ -39,6 +48,8 @@ High-signal artifacts:
 - `session-recap.md`: markdown version of the recap
 - `transcript.chunks.jsonl`: transcript chunk history for evidence and drill-down
 - `analysis.responses.jsonl`: model output history
+- `research.requests.jsonl`: triggered research prompt inputs
+- `research.responses.jsonl`: triggered research model outputs
 - `session.json`: complete session snapshot
 
 Treat these as local artifacts, not committed source-of-truth project docs.

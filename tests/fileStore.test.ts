@@ -45,7 +45,8 @@ async function createRuntimeConfig(): Promise<RuntimeConfig> {
     sdlAudioDevicesHelper: path.join(rootDir, ".bin/sdl-audio-devices"),
     nativeSystemAudioHelper: path.join(rootDir, ".bin/native-system-audio-helper"),
     enableNativeSystemAudioCapture: false,
-    analysisSchemaPath: path.resolve("docs/scoping/codex-analysis-response-schema.json")
+    analysisSchemaPath: path.resolve("docs/scoping/codex-analysis-response-schema.json"),
+    researchSchemaPath: path.resolve("docs/scoping/codex-research-response-schema.json")
   };
 }
 
@@ -60,6 +61,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.defaultConfigPath, JSON.stringify({
       markdownFilePath: "./sample-topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       chunkSensitivity: "high",
       visibleSuggestionCounts: {
@@ -77,6 +79,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: path.join(runtimeConfig.dataDir, "sample-topics.md"),
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -102,6 +105,7 @@ describe("file store migrations", () => {
 
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "./operator-topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [{
         id: "desk-mic",
         kind: "microphone",
@@ -141,6 +145,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.defaultConfigPath, JSON.stringify({
       markdownFilePath: "./sample-topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -159,6 +164,7 @@ describe("file store migrations", () => {
     }, null, 2));
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "./operator-topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -178,6 +184,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: path.join(runtimeConfig.dataDir, "sample-topics.md"),
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       sttProvider: "whisper",
       analysisProvider: "codex",
@@ -208,6 +215,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "./operator-topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       sttProvider: "whisper",
       analysisProvider: "codex",
@@ -228,6 +236,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: path.join(runtimeConfig.dataDir, "sample-topics.md"),
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -258,6 +267,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       microphoneId: "legacy-mic",
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -277,6 +287,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",
@@ -309,6 +320,7 @@ describe("file store migrations", () => {
     await fileStore.ensureProjectDirs();
     await fs.writeFile(runtimeConfig.configPath, JSON.stringify({
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [{
         id: "BlackHole 2ch",
         kind: "loopback-input",
@@ -332,6 +344,7 @@ describe("file store migrations", () => {
 
     const defaultConfig: AppConfig = {
       markdownFilePath: "/tmp/topics.md",
+      researchTriggerPhrase: "Now I'm wondering",
       captureSources: [],
       sttProvider: "mock",
       analysisProvider: "mock",

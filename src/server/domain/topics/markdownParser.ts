@@ -1,11 +1,13 @@
 import crypto from "node:crypto";
 
 import type {
+  ParsedDocumentContext,
   ParsedSection,
   ParsedTopic,
   ParsedTopicsDocument
 } from "../types.js";
 
+const contextHeadingPattern = /^#\s+Context\s*$/i;
 const headingPattern = /^##\s+(.+?)\s*$/;
 const topLevelTopicPattern = /^- \[( |x)\] (.+?)(?:\s+<!--\s*(.+?)\s*-->)?\s*$/;
 const childTopicPattern = /^\s{2,}- (.+?)(?:\s+<!--\s*(.+?)\s*-->)?\s*$/;
@@ -25,6 +27,25 @@ function extractTopicId(comment: string | undefined, sectionIndex: number, topic
   }
 
   return stableTopicId(sectionIndex, topicIndex, text);
+}
+
+function extractDocumentContext(leadingLines: string[]): ParsedDocumentContext {
+  const contextIndex = leadingLines.findIndex((line) => contextHeadingPattern.test(line));
+  if (contextIndex < 0) {
+    throw new Error("Topics markdown must contain a '# Context' section before the topic sections.");
+  }
+
+  const lines = leadingLines.slice(contextIndex + 1);
+  const text = lines.join("\n").trim();
+  if (!text) {
+    throw new Error("Topics markdown '# Context' section must contain text.");
+  }
+
+  return {
+    heading: "Context",
+    lines,
+    text
+  };
 }
 
 export function parseTopicsMarkdown(markdown: string): ParsedTopicsDocument {
@@ -118,6 +139,7 @@ export function parseTopicsMarkdown(markdown: string): ParsedTopicsDocument {
 
   return {
     leadingLines,
+    context: extractDocumentContext(leadingLines),
     sections,
     topics,
     topicIds

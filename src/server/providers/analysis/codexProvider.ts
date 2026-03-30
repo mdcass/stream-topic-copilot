@@ -3,11 +3,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { buildAnalysisPrompt, buildSessionRecapPrompt } from "../../domain/analysis/promptBuilder.js";
-import { codexAnalysisResponseSchema, codexSessionRecapResponseSchema } from "../../domain/analysis/schema.js";
+import { buildAnalysisPrompt, buildResearchPrompt, buildSessionRecapPrompt } from "../../domain/analysis/promptBuilder.js";
+import { codexAnalysisResponseSchema, codexResearchResponseSchema, codexSessionRecapResponseSchema } from "../../domain/analysis/schema.js";
 import type {
   AnalysisProviderResult,
   AnalysisRunInput,
+  ResearchProviderResult,
+  ResearchRunInput,
   RuntimeConfig,
   SessionRecapProviderResult,
   SessionRecapRunInput
@@ -128,6 +130,62 @@ export class CodexCliAnalysisProvider implements AnalysisProvider {
 
     const rawResponse = await fs.readFile(outputPath, "utf8");
     const parsed = codexSessionRecapResponseSchema.parse(JSON.parse(rawResponse));
+
+    return {
+      response: parsed,
+      rawResponse,
+      latencyMs: Date.now() - startedAt
+    };
+  }
+
+  async research(input: ResearchRunInput): Promise<ResearchProviderResult> {
+    const commandParts = splitCommand(this.runtimeConfig.analysisProviderCommand);
+    if (commandParts.length === 0) {
+      throw new Error("ANALYSIS_PROVIDER_COMMAND is empty.");
+    }
+
+    const [command, ...baseArgs] = commandParts;
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "stream-topic-copilot-"));
+    const outputPath = path.join(tempDir, "codex-research.json");
+    const args = [
+      ...baseArgs,
+      this.runtimeConfig.analysisStructuredOutputFlag,
+      this.runtimeConfig.researchSchemaPath,
+      "--output-last-message",
+      outputPath,
+      "-"
+    ];
+    const prompt = buildResearchPrompt(input.item, input.session, input.config);
+    const startedAt = Date.now();
+
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(command, args, {
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+
+      let stderr = "";
+
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+
+      child.on("error", reject);
+      child.on("exit", (code) => {
+        if (code === 0) {
+          resolve();
+          return;
+        }
+
+        reject(new Error(stderr.trim() || `Codex exited with code ${code}`));
+      });
+
+      child.stdin.write(prompt);
+      child.stdin.end();
+    });
+
+    const rawResponse = await fs.readFile(outputPath, "utf8");
+    const parsed = codexResearchResponseSchema.parse(JSON.parse(rawResponse));
 
     return {
       response: parsed,

@@ -4,8 +4,8 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { codexAnalysisResponseSchema, type RevisitableThemeDelta } from "./domain/analysis/schema.js";
-import { buildAnalysisPrompt } from "./domain/analysis/promptBuilder.js";
+import { codexAnalysisResponseSchema, codexResearchResponseSchema, type RevisitableThemeDelta } from "./domain/analysis/schema.js";
+import { buildAnalysisPrompt, buildResearchPrompt } from "./domain/analysis/promptBuilder.js";
 import { applyTranscriptDisplayEvent, createEmptyDisplayTranscript } from "./domain/transcript/display.js";
 import { buildApproximateSrt } from "./domain/transcript/subtitles.js";
 import {
@@ -25,6 +25,8 @@ import {
   type SessionSnapshot,
   type LivePromptKind,
   type LivePromptRecord,
+  type ResearchItem,
+  type ResearchTranscriptLine,
   type TopicRecord,
   type TopicState,
   type TopicStateChange,
@@ -63,6 +65,7 @@ const MAX_REVISITABLE_THEMES = 8;
 const MAX_THEME_MOMENTS = 3;
 const THEME_DORMANT_AFTER_PASSES = 6;
 const THEME_DORMANT_AFTER_MS = 45 * 60 * 1000;
+const RESEARCH_CAPTURE_WINDOW_MS = 60_000;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -109,6 +112,76 @@ function createThemeId(session: SessionSnapshot): string {
 
 function createChunkId(session: SessionSnapshot): string {
   return `chunk_${session.startedAt.slice(0, 10).replace(/-/g, "_")}_${String(session.chunks.length + 1).padStart(3, "0")}`;
+}
+
+function createResearchItemId(session: SessionSnapshot): string {
+  return `rq_${session.startedAt.slice(0, 10).replace(/-/g, "_")}_${String(session.researchItems.length + 1).padStart(3, "0")}`;
+}
+
+function normalizeResearchTriggerPhrase(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function startsWithResearchTrigger(text: string, triggerPhrase: string): boolean {
+  const normalizedText = normalizeResearchTriggerPhrase(text);
+  const normalizedTrigger = normalizeResearchTriggerPhrase(triggerPhrase);
+  return normalizedTrigger.length > 0 && normalizedText.startsWith(normalizedTrigger);
+}
+
+function buildTriggerTrimPattern(triggerPhrase: string): RegExp {
+  const tokens = normalizeResearchTriggerPhrase(triggerPhrase).split(" ").filter(Boolean);
+  if (tokens.length === 0) {
+    return /^\s*/;
+  }
+
+  return new RegExp(`^\\s*${tokens.join("[^a-zA-Z0-9]+")}[^a-zA-Z0-9]*`, "i");
+}
+
+function trimResearchTrigger(text: string, triggerPhrase: string): string {
+  return text.replace(buildTriggerTrimPattern(triggerPhrase), "").trim();
+}
+
+function renderResearchTranscript(lines: ResearchTranscriptLine[]): string {
+  return lines
+    .map((line) => `[${line.sourceName}] ${line.text}`)
+    .join("\n")
+    .trim();
+}
+
+function applyEventToResearchTranscriptLines(lines: ResearchTranscriptLine[], event: TranscriptEvent): ResearchTranscriptLine[] {
+  const text = normalizeChunkEventText(event.text);
+  if (!text) {
+    return lines;
+  }
+
+  const nextLines = lines.slice();
+  const existingIndex = event.replaceLast
+    ? findPendingSegmentIndex(nextLines, event.sourceId)
+    : -1;
+
+  if (existingIndex >= 0) {
+    nextLines[existingIndex] = {
+      ...nextLines[existingIndex],
+      text: mergeTranscriptText(nextLines[existingIndex].text, text)
+    };
+    return nextLines;
+  }
+
+  nextLines.push({
+    sourceId: event.sourceId,
+    sourceName: event.sourceName,
+    text
+  });
+  return nextLines;
+}
+
+function extractResearchQuestion(item: Pick<ResearchItem, "transcriptLines" | "triggerPhrase">): string {
+  const combined = item.transcriptLines.map((line) => line.text).join(" ").replace(/\s+/g, " ").trim();
+  return trimResearchTrigger(combined, item.triggerPhrase);
 }
 
 function createTopicRecord(topic: SessionSnapshot["document"]["topics"][string]): TopicRecord {
@@ -535,7 +608,9 @@ export class AppService {
   private activeSourceSessions = new Map<string, SttProviderSession>();
   private activeNativeCaptureSessions = new Map<string, NativeCaptureSession>();
   private activeNativeTranscriptions = new Map<string, Promise<void>>();
+  private activeResearchRuns = new Map<string, Promise<void>>();
   private activeProbes = new Map<string, MicrophoneProbe>();
+  private researchCaptureTimer: ReturnType<typeof setTimeout> | null = null;
   private config!: AppConfig;
   private captureSourceCatalog: CaptureSourceDescriptor[] = [];
   private sourceMonitors: Record<string, CaptureSourceMonitorState> = {};
@@ -663,6 +738,7 @@ export class AppService {
         ...(nextConfig.visibleSuggestionCounts ?? {})
       }
     };
+    this.config.researchTriggerPhrase = this.config.researchTriggerPhrase.trim() || createDefaultAppConfig(this.config.markdownFilePath, this.runtimeConfig).researchTriggerPhrase;
     await this.fileStore.saveConfig(this.config);
 
     await this.refreshCaptureSourcesAndMonitors();
@@ -715,6 +791,7 @@ export class AppService {
       analyses: [],
       suggestions: createEmptySuggestions(),
       livePrompts: [],
+      researchItems: [],
       offTopicObservations: [],
       sessionSummary: createEmptySessionSummary(),
       revisitableThemes: [],
@@ -756,6 +833,7 @@ export class AppService {
     loaded.captureSources = normalizeCaptureSources(loaded.captureSources);
     loaded.recordedAudioPaths ??= {};
     loaded.livePrompts ??= [];
+    loaded.researchItems ??= [];
     loaded.sessionSummary ??= createEmptySessionSummary();
     loaded.revisitableThemes ??= [];
     loaded.sessionRecap ??= createEmptySessionRecap();
@@ -774,6 +852,7 @@ export class AppService {
 
     loaded.status = "active";
     this.activeSession = loaded;
+    await this.resumeResearchState();
     await this.refreshCaptureSourcesAndMonitors();
     await this.writeSessionArtifacts();
     await this.startSttForActiveSession();
@@ -785,13 +864,16 @@ export class AppService {
       return null;
     }
 
+    this.clearResearchCaptureTimer();
     await this.stopAllCaptureSessions();
+    await this.finalizeCapturingResearchItem();
 
     this.activeSession.status = status;
     this.activeSession.endedAt = nowIso();
     await this.finalizePendingChunk(true);
     await this.exportTranscriptArtifacts(this.activeSession);
     await this.generateSessionRecapForActiveSession();
+    await Promise.all(Array.from(this.activeResearchRuns.values()).map((promise) => promise.catch(() => undefined)));
     await this.writeSessionArtifacts();
     await this.fileStore.writeFile(
       path.join(this.fileStore.sessionDir(this.activeSession.id), "session-summary.json"),
@@ -809,6 +891,7 @@ export class AppService {
 
     const finished = cloneSession(this.activeSession);
     this.activeSession = null;
+    this.activeResearchRuns.clear();
     await this.refreshCaptureSourcesAndMonitors();
     return finished;
   }
@@ -853,6 +936,22 @@ export class AppService {
     }
 
     prompt.dismissedAt = nowIso();
+    await this.writeSessionArtifacts();
+    return cloneSession(this.activeSession);
+  }
+
+  async dismissResearchItem(itemId: string): Promise<SessionSnapshot> {
+    if (!this.activeSession) {
+      throw new Error("No active session.");
+    }
+
+    const item = this.activeSession.researchItems.find((candidate) => candidate.id === itemId);
+    if (!item) {
+      throw new Error(`Unknown research item ${itemId}.`);
+    }
+
+    item.dismissedAt = nowIso();
+    item.lastUpdatedAt = item.dismissedAt;
     await this.writeSessionArtifacts();
     return cloneSession(this.activeSession);
   }
@@ -958,6 +1057,272 @@ export class AppService {
 
     await session.injectTranscript(text);
     return cloneSession(this.activeSession);
+  }
+
+  private getCapturingResearchItem(): ResearchItem | null {
+    if (!this.activeSession) {
+      return null;
+    }
+
+    return this.activeSession.researchItems.find((item) => item.status === "capturing" && !item.dismissedAt) ?? null;
+  }
+
+  private clearResearchCaptureTimer(): void {
+    if (this.researchCaptureTimer) {
+      clearTimeout(this.researchCaptureTimer);
+      this.researchCaptureTimer = null;
+    }
+  }
+
+  private scheduleResearchCaptureTimer(): void {
+    this.clearResearchCaptureTimer();
+    const item = this.getCapturingResearchItem();
+    if (!item) {
+      return;
+    }
+
+    const remainingMs = Date.parse(item.captureEndsAt) - Date.now();
+    if (remainingMs <= 0) {
+      void this.finalizeCapturingResearchItem();
+      return;
+    }
+
+    this.researchCaptureTimer = setTimeout(() => {
+      void this.finalizeCapturingResearchItem();
+    }, remainingMs);
+  }
+
+  private async resumeResearchState(): Promise<void> {
+    if (!this.activeSession) {
+      return;
+    }
+
+    const capturingItem = this.getCapturingResearchItem();
+    if (capturingItem) {
+      if (Date.parse(capturingItem.captureEndsAt) <= Date.now()) {
+        await this.finalizeCapturingResearchItem();
+      } else {
+        this.scheduleResearchCaptureTimer();
+      }
+    }
+
+    for (const item of this.activeSession.researchItems.filter((candidate) => candidate.status === "pending")) {
+      this.startResearchRun(item.id);
+    }
+  }
+
+  private async finalizeOverdueResearchCapture(timestamp: string): Promise<void> {
+    const item = this.getCapturingResearchItem();
+    if (!item) {
+      return;
+    }
+
+    if (Date.parse(timestamp) >= Date.parse(item.captureEndsAt)) {
+      await this.finalizeCapturingResearchItem(item.captureEndsAt);
+    }
+  }
+
+  private async processResearchEvent(event: TranscriptEvent): Promise<void> {
+    if (!this.activeSession) {
+      return;
+    }
+
+    const normalizedText = normalizeChunkEventText(event.text);
+    const isTrigger = normalizedText.length > 0 && startsWithResearchTrigger(normalizedText, this.config.researchTriggerPhrase);
+    let activeItem = this.getCapturingResearchItem();
+
+    const isSameOpeningReplacement = Boolean(
+      isTrigger &&
+      activeItem &&
+      event.replaceLast &&
+      activeItem.triggerSourceId === event.sourceId &&
+      activeItem.transcriptLines.length <= 1
+    );
+
+    if (isTrigger && activeItem && !isSameOpeningReplacement) {
+      await this.finalizeCapturingResearchItem(event.timestamp);
+      activeItem = null;
+    }
+
+    if (isTrigger && !activeItem) {
+      activeItem = this.startResearchCapture(event);
+    }
+
+    if (activeItem) {
+      this.appendEventToResearchItem(activeItem, event);
+    }
+  }
+
+  private startResearchCapture(event: TranscriptEvent): ResearchItem {
+    if (!this.activeSession) {
+      throw new Error("No active session.");
+    }
+
+    const startedAt = event.timestamp;
+    const item: ResearchItem = {
+      id: createResearchItemId(this.activeSession),
+      status: "capturing",
+      triggerPhrase: this.config.researchTriggerPhrase,
+      startedAt,
+      captureEndsAt: new Date(Date.parse(startedAt) + RESEARCH_CAPTURE_WINDOW_MS).toISOString(),
+      finalizedAt: null,
+      completedAt: null,
+      lastUpdatedAt: startedAt,
+      triggerSourceId: event.sourceId,
+      question: "",
+      transcript: "",
+      transcriptLines: [],
+      context: this.activeSession.document.context.text,
+      sessionSummarySnapshot: createEmptySessionSummary(),
+      answer: null,
+      answered: null,
+      sources: [],
+      error: null,
+      dismissedAt: null
+    };
+
+    this.activeSession.researchItems.unshift(item);
+    this.scheduleResearchCaptureTimer();
+    return item;
+  }
+
+  private appendEventToResearchItem(item: ResearchItem, event: TranscriptEvent): void {
+    item.transcriptLines = applyEventToResearchTranscriptLines(item.transcriptLines, event);
+    item.transcript = renderResearchTranscript(item.transcriptLines);
+    item.question = extractResearchQuestion(item);
+    item.lastUpdatedAt = event.timestamp;
+  }
+
+  private async finalizeCapturingResearchItem(finalizedAt = nowIso()): Promise<void> {
+    if (!this.activeSession) {
+      return;
+    }
+
+    const item = this.getCapturingResearchItem();
+    if (!item) {
+      return;
+    }
+
+    this.clearResearchCaptureTimer();
+    item.transcript = renderResearchTranscript(item.transcriptLines);
+    item.question = extractResearchQuestion(item);
+    item.sessionSummarySnapshot = deriveSessionSummary(this.activeSession, finalizedAt);
+    item.finalizedAt = finalizedAt;
+    item.lastUpdatedAt = finalizedAt;
+
+    if (!item.question.trim()) {
+      item.status = "failed";
+      item.answered = false;
+      item.error = "Research trigger captured no usable question text.";
+      item.completedAt = finalizedAt;
+      await this.writeSessionArtifacts();
+      return;
+    }
+
+    item.status = "pending";
+    await this.writeSessionArtifacts();
+    this.startResearchRun(item.id);
+  }
+
+  private startResearchRun(itemId: string): void {
+    if (!this.activeSession || this.activeResearchRuns.has(itemId)) {
+      return;
+    }
+
+    const sessionSnapshot = cloneSession(this.activeSession);
+    const itemSnapshot = sessionSnapshot.researchItems.find((item) => item.id === itemId);
+    if (!itemSnapshot) {
+      return;
+    }
+
+    const promise = (async () => {
+      const provider = this.analysisProviders.get(sessionSnapshot.analysisProvider);
+      if (!provider?.research) {
+        if (this.activeSession?.id === sessionSnapshot.id) {
+          const liveItem = this.activeSession.researchItems.find((item) => item.id === itemId);
+          if (liveItem) {
+            liveItem.status = "failed";
+            liveItem.answered = false;
+            liveItem.error = `Analysis provider ${sessionSnapshot.analysisProvider} does not support research.`;
+            liveItem.completedAt = nowIso();
+            liveItem.lastUpdatedAt = liveItem.completedAt;
+            await this.writeSessionArtifacts();
+          }
+        }
+        return;
+      }
+
+      const requestPayload = {
+        itemId: itemSnapshot.id,
+        sessionId: sessionSnapshot.id,
+        question: itemSnapshot.question,
+        context: itemSnapshot.context,
+        transcript: itemSnapshot.transcript,
+        promptPreview: buildResearchPrompt(itemSnapshot, sessionSnapshot, this.config)
+      };
+      await this.fileStore.appendJsonl(sessionSnapshot.id, "research.requests.jsonl", requestPayload);
+
+      try {
+        const result = await provider.research({
+          item: itemSnapshot,
+          session: sessionSnapshot,
+          config: this.config
+        });
+        const response = codexResearchResponseSchema.parse(result.response);
+        await this.fileStore.appendJsonl(sessionSnapshot.id, "research.responses.jsonl", {
+          recordedAt: nowIso(),
+          itemId,
+          latencyMs: result.latencyMs,
+          response
+        });
+        await this.fileStore.appendJsonl(sessionSnapshot.id, "research.raw.jsonl", {
+          recordedAt: nowIso(),
+          itemId,
+          rawResponse: result.rawResponse
+        });
+
+        if (!this.activeSession || this.activeSession.id !== sessionSnapshot.id) {
+          return;
+        }
+
+        const liveItem = this.activeSession.researchItems.find((item) => item.id === itemId);
+        if (!liveItem) {
+          return;
+        }
+
+        const completedAt = nowIso();
+        liveItem.status = "ready";
+        liveItem.question = response.question;
+        liveItem.answer = response.answer;
+        liveItem.answered = response.answered;
+        liveItem.sources = response.sources;
+        liveItem.error = null;
+        liveItem.completedAt = completedAt;
+        liveItem.lastUpdatedAt = completedAt;
+        await this.writeSessionArtifacts();
+      } catch (error) {
+        if (!this.activeSession || this.activeSession.id !== sessionSnapshot.id) {
+          return;
+        }
+
+        const liveItem = this.activeSession.researchItems.find((item) => item.id === itemId);
+        if (!liveItem) {
+          return;
+        }
+
+        const completedAt = nowIso();
+        liveItem.status = "failed";
+        liveItem.answered = false;
+        liveItem.error = error instanceof Error ? error.message : String(error);
+        liveItem.completedAt = completedAt;
+        liveItem.lastUpdatedAt = completedAt;
+        await this.writeSessionArtifacts();
+      }
+    })().finally(() => {
+      this.activeResearchRuns.delete(itemId);
+    });
+
+    this.activeResearchRuns.set(itemId, promise);
   }
 
   private async refreshCaptureSourcesAndMonitors(): Promise<CaptureSourceDescriptor[]> {
@@ -1380,6 +1745,8 @@ export class AppService {
       return;
     }
 
+    await this.finalizeOverdueResearchCapture(event.timestamp);
+
     this.activeSession.visibleTranscriptEvents.push({ ...event });
     applyTranscriptDisplayEvent(this.activeSession.displayTranscript, event);
 
@@ -1406,6 +1773,7 @@ export class AppService {
 
     this.activeSession.latestTranscriptTail = this.activeSession.latestTranscriptTail.slice(-this.config.transcriptTailSize);
     await this.fileStore.appendJsonl(this.activeSession.id, "transcript.events.jsonl", event);
+    await this.processResearchEvent(event);
 
     const chunk = this.buildChunk(false);
     if (chunk) {

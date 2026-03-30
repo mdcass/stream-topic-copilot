@@ -95,6 +95,7 @@ function getSelectedCaptureSources() {
 function collectConfigFormValues() {
   return {
     markdownFilePath: byId("markdown-path").value,
+    researchTriggerPhrase: byId("research-trigger-phrase").value,
     captureSources: getSelectedCaptureSources(),
     sttProvider: byId("stt-provider").value,
     analysisProvider: byId("analysis-provider").value,
@@ -895,6 +896,132 @@ function renderRevisitableThemes(session) {
   });
 }
 
+async function dismissResearchItem(itemId) {
+  await requestJson("/api/session/research/dismiss", {
+    method: "POST",
+    body: JSON.stringify({ itemId })
+  });
+  await loadState();
+}
+
+function researchStatusBadge(item) {
+  switch (item.status) {
+    case "capturing":
+      return { label: "Capturing", className: "text-bg-warning" };
+    case "pending":
+      return { label: "Researching", className: "text-bg-info" };
+    case "failed":
+      return { label: "Failed", className: "text-bg-danger" };
+    default:
+      return { label: item.answered === false ? "No answer" : "Ready", className: item.answered === false ? "text-bg-secondary" : "text-bg-success" };
+  }
+}
+
+function createResearchRow(item) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "border rounded p-2 bg-body-tertiary";
+
+  const header = document.createElement("div");
+  header.className = "d-flex justify-content-between align-items-start gap-2 flex-wrap";
+
+  const titleWrap = document.createElement("div");
+  const title = document.createElement("div");
+  title.className = "fw-semibold text-body-emphasis";
+  title.textContent = item.question || "Research capture";
+
+  const meta = document.createElement("div");
+  meta.className = "small text-body-secondary";
+  meta.textContent = [
+    `Triggered ${formatRelativeFromNow(item.startedAt)}`,
+    item.completedAt ? `updated ${formatRelativeFromNow(item.completedAt)}` : null
+  ].filter(Boolean).join(" · ");
+  titleWrap.append(title, meta);
+
+  const badge = document.createElement("span");
+  const badgeMeta = researchStatusBadge(item);
+  badge.className = `badge ${badgeMeta.className}`;
+  badge.textContent = badgeMeta.label;
+  header.append(titleWrap, badge);
+  wrapper.appendChild(header);
+
+  const body = document.createElement("div");
+  body.className = "small mt-2 text-body-emphasis";
+  body.textContent = item.status === "capturing"
+    ? "Collecting transcript for research."
+    : item.status === "pending"
+      ? "Researching this question."
+      : item.answer || item.error || "No answer available.";
+  wrapper.appendChild(body);
+
+  if ((item.sources || []).length) {
+    const sources = document.createElement("div");
+    sources.className = "small mt-2 d-flex flex-column gap-1";
+    item.sources.forEach((source) => {
+      const link = document.createElement("a");
+      link.href = source.url;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.textContent = source.title;
+      sources.appendChild(link);
+    });
+    wrapper.appendChild(sources);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "d-flex gap-2 mt-2";
+
+  const dismissButton = document.createElement("button");
+  dismissButton.className = "btn btn-sm btn-outline-secondary";
+  dismissButton.type = "button";
+  dismissButton.textContent = "Dismiss";
+  dismissButton.addEventListener("click", async () => {
+    try {
+      await dismissResearchItem(item.id);
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+
+  actions.appendChild(dismissButton);
+  wrapper.appendChild(actions);
+  return wrapper;
+}
+
+function renderResearchPane(session) {
+  const container = byId("research-pane");
+  container.innerHTML = "";
+
+  const heading = document.createElement("div");
+  heading.className = "fw-semibold text-body-emphasis";
+  heading.textContent = "Research";
+  container.appendChild(heading);
+
+  if (!session) {
+    const empty = document.createElement("div");
+    empty.className = "text-body-secondary";
+    empty.textContent = "No active session.";
+    container.appendChild(empty);
+    return;
+  }
+
+  const items = (session.researchItems || [])
+    .filter((item) => !item.dismissedAt)
+    .slice()
+    .sort((left, right) => (right.startedAt || "").localeCompare(left.startedAt || ""));
+
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "text-body-secondary";
+    empty.textContent = "No research cards yet.";
+    container.appendChild(empty);
+    return;
+  }
+
+  items.forEach((item) => {
+    container.appendChild(createResearchRow(item));
+  });
+}
+
 function renderGroupedCaptureSelect(catalog, selectedSources) {
   const select = byId("capture-sources");
   const selectedIds = new Set((selectedSources || []).map((source) => source.id));
@@ -1190,6 +1317,7 @@ function renderConfig(data) {
   const config = effectiveConfig(data);
 
   byId("markdown-path").value = config.markdownFilePath || "";
+  byId("research-trigger-phrase").value = config.researchTriggerPhrase || "";
   renderGroupedCaptureSelect(data.captureSourceCatalog || [], config.captureSources || []);
   renderSelectedSourcesSummary(config.captureSources || []);
   fillSimpleSelect(byId("stt-provider"), data.runtime.availableProviders.stt, config.sttProvider);
@@ -1244,6 +1372,7 @@ function renderLive(data) {
     renderLiveMarkdown(data);
     renderSessionSummary(null);
     renderRevisitableThemes(null);
+    renderResearchPane(null);
     return;
   }
 
@@ -1266,6 +1395,7 @@ function renderLive(data) {
   renderLiveMarkdown(data);
   renderSessionSummary(session);
   renderRevisitableThemes(session);
+  renderResearchPane(session);
 }
 
 async function loadState() {
@@ -1309,6 +1439,7 @@ function bindEvents() {
   });
 
   byId("markdown-path").addEventListener("input", markConfigDirty);
+  byId("research-trigger-phrase").addEventListener("input", markConfigDirty);
   byId("stt-provider").addEventListener("change", markConfigDirty);
   byId("analysis-provider").addEventListener("change", markConfigDirty);
   byId("chunk-sensitivity").addEventListener("change", markConfigDirty);

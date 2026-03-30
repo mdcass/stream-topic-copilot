@@ -59,6 +59,11 @@ const warningSchema = z.object({
   topicId: z.string().min(1).nullable()
 }).strict();
 
+const researchSourceSchema = z.object({
+  title: z.string().min(1),
+  url: z.string().url()
+}).strict();
+
 export const codexAnalysisResponseSchema = z.object({
   schemaVersion: z.literal("codexAnalysis.v1"),
   chunkId: z.string().min(1),
@@ -83,6 +88,14 @@ export const codexSessionRecapResponseSchema = z.object({
   futureFollowUps: z.array(z.string().min(1))
 }).strict();
 
+export const codexResearchResponseSchema = z.object({
+  schemaVersion: z.literal("codexResearch.v1"),
+  question: z.string().min(1),
+  answer: z.string().min(1),
+  answered: z.boolean(),
+  sources: z.array(researchSourceSchema).max(5)
+}).strict();
+
 export type Evidence = z.infer<typeof evidenceSchema>;
 export type TopicDecision = z.infer<typeof topicDecisionSchema>;
 export type Suggestion = z.infer<typeof suggestionSchema>;
@@ -91,5 +104,7 @@ export type RevisitableThemeUpsert = z.infer<typeof revisitableThemeUpsertSchema
 export type RevisitableThemeMerge = z.infer<typeof revisitableThemeMergeSchema>;
 export type RevisitableThemeDelta = z.infer<typeof revisitableThemeDeltaSchema>;
 export type AnalysisWarning = z.infer<typeof warningSchema>;
+export type ResearchSource = z.infer<typeof researchSourceSchema>;
 export type CodexAnalysisResponse = z.infer<typeof codexAnalysisResponseSchema>;
 export type CodexSessionRecapResponse = z.infer<typeof codexSessionRecapResponseSchema>;
+export type CodexResearchResponse = z.infer<typeof codexResearchResponseSchema>;

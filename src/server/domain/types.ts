@@ -1,6 +1,7 @@
 import type {
   AnalysisWarning,
   CodexAnalysisResponse,
+  CodexResearchResponse,
   CodexSessionRecapResponse,
   OffTopicObservation,
   RevisitableThemeDelta,
@@ -16,6 +17,7 @@ export type TopicStateOrigin = "user" | "analysis" | "inferred";
 export type SessionStatus = "active" | "paused" | "interrupted" | "finished";
 export type ChunkSensitivity = "low" | "medium" | "high";
 export type LivePromptKind = "active" | "elaboration" | "next" | "recovery" | "off-topic" | "theme";
+export type ResearchItemStatus = "capturing" | "pending" | "ready" | "failed";
 export type MicrophonePermissionState = "granted" | "denied" | "not-determined" | "unknown" | "unavailable";
 export type SystemAudioPermissionState = MicrophonePermissionState;
 export type PermissionState = MicrophonePermissionState;
@@ -36,6 +38,7 @@ export interface SelectedCaptureSourceConfig {
 
 export interface AppConfig {
   markdownFilePath: string;
+  researchTriggerPhrase: string;
   captureSources: SelectedCaptureSourceConfig[];
   sttProvider: string;
   analysisProvider: string;
@@ -83,6 +86,7 @@ export interface RuntimeConfig {
   nativeSystemAudioHelper: string;
   enableNativeSystemAudioCapture: boolean;
   analysisSchemaPath: string;
+  researchSchemaPath: string;
 }
 
 export interface CaptureSourceDescriptor {
@@ -148,8 +152,15 @@ export interface ParsedSection {
   blocks: SectionBlock[];
 }
 
+export interface ParsedDocumentContext {
+  heading: string;
+  lines: string[];
+  text: string;
+}
+
 export interface ParsedTopicsDocument {
   leadingLines: string[];
+  context: ParsedDocumentContext;
   sections: ParsedSection[];
   topics: Record<string, ParsedTopic>;
   topicIds: string[];
@@ -238,6 +249,39 @@ export interface LivePromptRecord {
   dismissedAt: string | null;
 }
 
+export interface ResearchSource {
+  title: string;
+  url: string;
+}
+
+export interface ResearchTranscriptLine {
+  sourceId: string;
+  sourceName: string;
+  text: string;
+}
+
+export interface ResearchItem {
+  id: string;
+  status: ResearchItemStatus;
+  triggerPhrase: string;
+  startedAt: string;
+  captureEndsAt: string;
+  finalizedAt: string | null;
+  completedAt: string | null;
+  lastUpdatedAt: string;
+  triggerSourceId: string | null;
+  question: string;
+  transcript: string;
+  transcriptLines: ResearchTranscriptLine[];
+  context: string;
+  sessionSummarySnapshot: SessionSummary;
+  answer: string | null;
+  answered: boolean | null;
+  sources: ResearchSource[];
+  error: string | null;
+  dismissedAt: string | null;
+}
+
 export interface SessionSummary {
   updatedAt: string | null;
   bullets: string[];
@@ -306,6 +350,7 @@ export interface SessionSnapshot {
   analyses: StoredAnalysisResult[];
   suggestions: SuggestionBuckets;
   livePrompts: LivePromptRecord[];
+  researchItems: ResearchItem[];
   offTopicObservations: OffTopicObservation[];
   sessionSummary: SessionSummary;
   revisitableThemes: RevisitableThemeRecord[];
@@ -333,6 +378,12 @@ export interface HistoryEntry {
 
 export interface AnalysisRunInput {
   chunk: TranscriptChunk;
+  session: SessionSnapshot;
+  config: AppConfig;
+}
+
+export interface ResearchRunInput {
+  item: ResearchItem;
   session: SessionSnapshot;
   config: AppConfig;
 }
@@ -369,6 +420,12 @@ export interface TopicDecisionApplication {
 
 export interface AnalysisProviderResult {
   response: CodexAnalysisResponse;
+  rawResponse: string;
+  latencyMs: number;
+}
+
+export interface ResearchProviderResult {
+  response: CodexResearchResponse;
   rawResponse: string;
   latencyMs: number;
 }
@@ -426,6 +483,7 @@ export function createEmptySessionRecap(): SessionRecap {
 export function createDefaultAppConfig(markdownFilePath: string, runtime: RuntimeConfig): AppConfig {
   return {
     markdownFilePath,
+    researchTriggerPhrase: "Now I'm wondering",
     captureSources: [],
     sttProvider: runtime.sttProvider,
     analysisProvider: runtime.analysisProvider,

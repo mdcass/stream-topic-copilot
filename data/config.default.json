@@ -1,5 +1,6 @@
 {
   "markdownFilePath": "./sample-topics.md",
+  "researchTriggerPhrase": "Now I'm wondering",
   "captureSources": [],
   "chunkSensitivity": "medium",
   "visibleSuggestionCounts": {

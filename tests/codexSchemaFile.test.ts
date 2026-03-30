@@ -35,4 +35,17 @@ describe("codex output schema file", () => {
     expect(schema.required).toContain("overview");
     expect(schema.required).toContain("futureFollowUps");
   });
+
+  it("keeps the research schema strict as well", async () => {
+    const schemaPath = path.resolve("docs/scoping/codex-research-response-schema.json");
+    const schema = JSON.parse(await fs.readFile(schemaPath, "utf8"));
+
+    expect(schema.additionalProperties).toBe(false);
+    expect(schema.properties.schemaVersion.const).toBe("codexResearch.v1");
+    expect(schema.required).toContain("question");
+    expect(schema.required).toContain("answer");
+    expect(schema.required).toContain("answered");
+    expect(schema.$defs.researchSource.additionalProperties).toBe(false);
+    expect(schema.$defs.researchSource.required).toEqual(["title", "url"]);
+  });
 });

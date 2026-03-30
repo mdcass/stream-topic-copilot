@@ -6,6 +6,7 @@ import { rebuildDisplayTranscript } from "../domain/transcript/display.js";
 import type {
   AppConfig,
   HistoryEntry,
+  ResearchItem,
   RuntimeConfig,
   SelectedCaptureSourceConfig,
   SessionSnapshot,
@@ -260,6 +261,10 @@ function normalizeLoadedConfig(
       : path.resolve(configDir, raw.markdownFilePath);
   }
 
+  if (typeof raw.researchTriggerPhrase === "string" && raw.researchTriggerPhrase.trim().length > 0) {
+    normalized.researchTriggerPhrase = raw.researchTriggerPhrase.trim();
+  }
+
   normalized.sttProvider = options.providerFallback.sttProvider;
   normalized.analysisProvider = options.providerFallback.analysisProvider;
   delete normalized.providerSelectionMode;
@@ -286,6 +291,7 @@ function normalizeLoadedSession(raw: Record<string, unknown>): SessionSnapshot {
   session.captureSources = normalizeCaptureSources(session.captureSources, session.microphoneSelection ?? null);
   session.recordedAudioPaths ??= {};
   session.livePrompts ??= [];
+  session.researchItems ??= [];
   session.sessionSummary ??= createEmptySessionSummary();
   session.revisitableThemes ??= [];
   session.sessionRecap ??= createEmptySessionRecap();
@@ -332,6 +338,42 @@ function normalizeLoadedSession(raw: Record<string, unknown>): SessionSnapshot {
     event.sourceName ??= session.captureSources[0]?.name ?? "Legacy Source";
     event.sourceKind ??= session.captureSources[0]?.kind ?? "microphone";
   }
+
+  session.researchItems = session.researchItems.map((item): ResearchItem => ({
+    id: item.id,
+    status: item.status,
+    triggerPhrase: item.triggerPhrase,
+    startedAt: item.startedAt,
+    captureEndsAt: item.captureEndsAt,
+    finalizedAt: item.finalizedAt ?? null,
+    completedAt: item.completedAt ?? null,
+    lastUpdatedAt: item.lastUpdatedAt ?? item.completedAt ?? item.finalizedAt ?? item.startedAt,
+    triggerSourceId: item.triggerSourceId ?? null,
+    question: item.question ?? "",
+    transcript: item.transcript ?? "",
+    transcriptLines: Array.isArray(item.transcriptLines)
+      ? item.transcriptLines
+        .filter((line): line is ResearchItem["transcriptLines"][number] =>
+          Boolean(line) &&
+          typeof line.sourceId === "string" &&
+          typeof line.sourceName === "string" &&
+          typeof line.text === "string"
+        )
+      : [],
+    context: item.context ?? "",
+    sessionSummarySnapshot: item.sessionSummarySnapshot ?? createEmptySessionSummary(),
+    answer: item.answer ?? null,
+    answered: typeof item.answered === "boolean" ? item.answered : null,
+    sources: Array.isArray(item.sources)
+      ? item.sources.filter((source): source is ResearchItem["sources"][number] =>
+        Boolean(source) &&
+        typeof source.title === "string" &&
+        typeof source.url === "string"
+      )
+      : [],
+    error: item.error ?? null,
+    dismissedAt: item.dismissedAt ?? null
+  }));
 
   return session as SessionSnapshot;
 }

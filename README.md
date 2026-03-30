@@ -76,6 +76,19 @@ npm run start
 - Default topic plan: `data/sample-topics.md`
 - Environment overrides: `.env`
 
+The supporting markdown file now requires a `# Context` block before the `##` topic sections. Example:
+
+```md
+# Stream Topics
+
+# Context
+
+Streaming gameplay of the TerraFirmaGreg mod for Minecraft.
+
+## Priority
+- [ ] Topic one
+```
+
 Provider selection now defaults to `.env` on startup. The app only reloads `sttProvider` and `analysisProvider` from `data/config.local.json` after an explicit in-app save marks those provider choices as local overrides.
 
 Important variables in `.env`:
@@ -127,7 +140,11 @@ Most useful files:
 - `session-recap.md`
 - `transcript.chunks.jsonl`
 - `analysis.responses.jsonl`
+- `research.requests.jsonl`
+- `research.responses.jsonl`
 - `session.json`
+
+Triggered research cards use the configured `researchTriggerPhrase` from app config. When the phrase is spoken at the start of a transcript line, the app captures up to 60 seconds of follow-up transcript, runs a focused research prompt, and shows the result as a dismissible card on the Live tab.
 
 ## Repo Skill: Latest Session
 

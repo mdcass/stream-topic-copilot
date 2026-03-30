@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../src/server/app.js";
 import { AppService } from "../src/server/appService.js";
-import type { AnalysisProviderResult, AnalysisRunInput, RuntimeConfig } from "../src/server/domain/types.js";
+import type { AnalysisProviderResult, AnalysisRunInput, ResearchProviderResult, ResearchRunInput, RuntimeConfig } from "../src/server/domain/types.js";
 import { MockAnalysisProvider } from "../src/server/providers/analysis/mockProvider.js";
 import type { AnalysisProvider } from "../src/server/providers/analysis/providerTypes.js";
 import { MockSttProvider } from "../src/server/providers/stt/mockProvider.js";
@@ -27,6 +27,10 @@ async function createRuntimeConfig(): Promise<RuntimeConfig> {
   await fs.writeFile(
     path.join(dataDir, "sample-topics.md"),
     `# Stream Topics
+
+# Context
+
+Streaming gameplay of TerraFirmaGreg in Minecraft.
 
 ## Priority
 - [ ] New PC build <!-- id: tp_001 -->
@@ -65,7 +69,8 @@ async function createRuntimeConfig(): Promise<RuntimeConfig> {
     sdlAudioDevicesHelper: path.join(rootDir, ".bin/sdl-audio-devices"),
     nativeSystemAudioHelper: path.join(rootDir, ".bin/native-system-audio-helper"),
     enableNativeSystemAudioCapture: false,
-    analysisSchemaPath: path.resolve("docs/scoping/codex-analysis-response-schema.json")
+    analysisSchemaPath: path.resolve("docs/scoping/codex-analysis-response-schema.json"),
+    researchSchemaPath: path.resolve("docs/scoping/codex-research-response-schema.json")
   };
 }
 
@@ -139,10 +144,21 @@ class StreamingWhisperProvider implements SttProvider {
 class ScriptedAnalysisProvider implements AnalysisProvider {
   readonly name = "scripted";
 
-  constructor(private readonly handler: (input: AnalysisRunInput) => Promise<AnalysisProviderResult>) {}
+  constructor(
+    private readonly handler: (input: AnalysisRunInput) => Promise<AnalysisProviderResult>,
+    private readonly researchHandler?: (input: ResearchRunInput) => Promise<ResearchProviderResult>
+  ) {}
 
   async analyze(input: AnalysisRunInput): Promise<AnalysisProviderResult> {
     return this.handler(input);
+  }
+
+  async research(input: ResearchRunInput): Promise<ResearchProviderResult> {
+    if (!this.researchHandler) {
+      throw new Error("Research not configured for scripted provider.");
+    }
+
+    return this.researchHandler(input);
   }
 }
 
@@ -412,6 +428,242 @@ describe("app session flow", () => {
     expect(dismissResponse.body.session.livePrompts.find((prompt: { id: string; }) => prompt.id === promptId).dismissedAt).toBeTruthy();
   });
 
+  it("captures triggered research questions, returns answers with sources, and dismisses cards individually", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.chunkWordThreshold = 999;
+    runtimeConfig.chunkTimeThresholdSeconds = 999;
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["mock", new MockSttProvider()]]),
+      new Map([["scripted", new ScriptedAnalysisProvider(
+        async (input) => ({
+          response: {
+            schemaVersion: "codexAnalysis.v1",
+            chunkId: input.chunk.id,
+            topicDecisions: [],
+            suggestions: {
+              activeTopics: [],
+              elaborationStarters: [],
+              adjacentNextTopics: [],
+              recoveryPrompts: []
+            },
+            offTopicObservations: [],
+            revisitableThemes: {
+              upserts: [],
+              merges: []
+            },
+            warnings: []
+          },
+          rawResponse: input.chunk.text,
+          latencyMs: 1
+        }),
+        async (input) => ({
+          response: {
+            schemaVersion: "codexResearch.v1",
+            question: input.item.question,
+            answer: "Night-time desaturation is often tied to temperature or another survival penalty.",
+            answered: true,
+            sources: [{
+              title: "Example Mod Wiki",
+              url: "https://example.com/mod-wiki"
+            }]
+          },
+          rawResponse: JSON.stringify({ ok: true }),
+          latencyMs: 1
+        })
+      )]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        captureSources: [{
+          id: "mock-mic-default",
+          kind: "microphone",
+          name: "Mock Studio Mic"
+        }],
+        analysisProvider: "scripted"
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "Now I'm wondering why the game goes black and white at night." })
+      .expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "Perhaps it's temperature related or a missing resource." })
+      .expect(200);
+
+    const finalizeResearch = (service as unknown as { finalizeCapturingResearchItem: () => Promise<void>; }).finalizeCapturingResearchItem.bind(service);
+    await finalizeResearch();
+    await delay(10);
+
+    let stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(1);
+    expect(stateResponse.body.activeSession.researchItems[0].status).toBe("ready");
+    expect(stateResponse.body.activeSession.researchItems[0].question).not.toContain("Now I'm wondering");
+    expect(stateResponse.body.activeSession.researchItems[0].answer).toContain("temperature");
+    expect(stateResponse.body.activeSession.researchItems[0].sources[0].url).toBe("https://example.com/mod-wiki");
+
+    const itemId = stateResponse.body.activeSession.researchItems[0].id;
+    const dismissResponse = await request(app)
+      .post("/api/session/research/dismiss")
+      .send({ itemId })
+      .expect(200);
+
+    expect(dismissResponse.body.session.researchItems.find((item: { id: string; }) => item.id === itemId).dismissedAt).toBeTruthy();
+
+    stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems.find((item: { id: string; }) => item.id === itemId).dismissedAt).toBeTruthy();
+  });
+
+  it("closes the current research item and starts a new one when the trigger phrase is spoken again", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.chunkWordThreshold = 999;
+    runtimeConfig.chunkTimeThresholdSeconds = 999;
+    const seenQuestions: string[] = [];
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["mock", new MockSttProvider()]]),
+      new Map([["scripted", new ScriptedAnalysisProvider(
+        async (input) => ({
+          response: {
+            schemaVersion: "codexAnalysis.v1",
+            chunkId: input.chunk.id,
+            topicDecisions: [],
+            suggestions: {
+              activeTopics: [],
+              elaborationStarters: [],
+              adjacentNextTopics: [],
+              recoveryPrompts: []
+            },
+            offTopicObservations: [],
+            revisitableThemes: {
+              upserts: [],
+              merges: []
+            },
+            warnings: []
+          },
+          rawResponse: input.chunk.text,
+          latencyMs: 1
+        }),
+        async (input) => {
+          seenQuestions.push(input.item.question);
+          return {
+            response: {
+              schemaVersion: "codexResearch.v1",
+              question: input.item.question,
+              answer: "Mock answer",
+              answered: true,
+              sources: []
+            },
+            rawResponse: JSON.stringify({ question: input.item.question }),
+            latencyMs: 1
+          };
+        }
+      )]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        captureSources: [{
+          id: "mock-mic-default",
+          kind: "microphone",
+          name: "Mock Studio Mic"
+        }],
+        analysisProvider: "scripted"
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "Now I'm wondering why nights look desaturated." })
+      .expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "Now I'm wondering whether it's tied to nutrition instead." })
+      .expect(200);
+    await delay(10);
+
+    const stateResponse = await request(app).get("/api/state").expect(200);
+    expect(seenQuestions[0]).toContain("why nights look desaturated");
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(2);
+    expect(stateResponse.body.activeSession.researchItems[0].status).toBe("capturing");
+    expect(stateResponse.body.activeSession.researchItems[1].status).toBe("ready");
+  });
+
+  it("keeps failed research cards visible when the research run errors", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.chunkWordThreshold = 999;
+    runtimeConfig.chunkTimeThresholdSeconds = 999;
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["mock", new MockSttProvider()]]),
+      new Map([["scripted", new ScriptedAnalysisProvider(
+        async (input) => ({
+          response: {
+            schemaVersion: "codexAnalysis.v1",
+            chunkId: input.chunk.id,
+            topicDecisions: [],
+            suggestions: {
+              activeTopics: [],
+              elaborationStarters: [],
+              adjacentNextTopics: [],
+              recoveryPrompts: []
+            },
+            offTopicObservations: [],
+            revisitableThemes: {
+              upserts: [],
+              merges: []
+            },
+            warnings: []
+          },
+          rawResponse: input.chunk.text,
+          latencyMs: 1
+        }),
+        async () => {
+          throw new Error("research failed");
+        }
+      )]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        captureSources: [{
+          id: "mock-mic-default",
+          kind: "microphone",
+          name: "Mock Studio Mic"
+        }],
+        analysisProvider: "scripted"
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "Now I'm wondering why the game goes black and white at night." })
+      .expect(200);
+
+    const finalizeResearch = (service as unknown as { finalizeCapturingResearchItem: () => Promise<void>; }).finalizeCapturingResearchItem.bind(service);
+    await finalizeResearch();
+    await delay(10);
+
+    const stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems[0].status).toBe("failed");
+    expect(stateResponse.body.activeSession.researchItems[0].error).toContain("research failed");
+  });
+
   it("stores interviewer-style elaboration questions on revisitable themes", async () => {
     const runtimeConfig = await createRuntimeConfig();
     runtimeConfig.chunkWordThreshold = 1;
@@ -489,6 +741,10 @@ describe("app session flow", () => {
     await fs.writeFile(
       customMarkdownPath,
       `# Stream Topics
+
+# Context
+
+Streaming gameplay of TerraFirmaGreg in Minecraft.
 
 ## Priority
 - [ ] Reliable AI for coding work <!-- id: tp_parent -->

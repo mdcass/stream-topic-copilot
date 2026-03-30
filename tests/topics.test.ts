@@ -61,6 +61,7 @@ function createSessionFromMarkdown(markdown: string): SessionSnapshot {
       recoveryPrompts: []
     },
     livePrompts: [],
+    researchItems: [],
     offTopicObservations: [],
     sessionSummary: createEmptySessionSummary(),
     revisitableThemes: [],
@@ -79,6 +80,10 @@ describe("topic markdown parsing", () => {
   it("parses section headings, parent topics, and child beats", () => {
     const document = parseTopicsMarkdown(`# Stream Topics
 
+# Context
+
+Streaming gameplay of TerraFirmaGreg in Minecraft.
+
 ## Priority
 - [ ] New PC build <!-- id: tp_001 -->
   - Cooling issue <!-- id: tp_001_a -->
@@ -86,16 +91,29 @@ describe("topic markdown parsing", () => {
 `);
 
     expect(document.sections).toHaveLength(1);
+    expect(document.context.text).toContain("TerraFirmaGreg");
     expect(document.topics.tp_001.text).toBe("New PC build");
     expect(document.topics.tp_001.children).toHaveLength(2);
     expect(document.topics.tp_001_a.parentId).toBe("tp_001");
     expect(document.topicIds[2]).toMatch(/^tp_/);
+  });
+
+  it("requires a # Context section before topic sections", () => {
+    expect(() => parseTopicsMarkdown(`# Stream Topics
+
+## Priority
+- [ ] Missing context
+`)).toThrow("# Context");
   });
 });
 
 describe("proposed markdown generation", () => {
   it("moves covered and dismissed topics into appended sections", () => {
     const session = createSessionFromMarkdown(`# Stream Topics
+
+# Context
+
+Streaming gameplay of TerraFirmaGreg in Minecraft.
 
 ## Priority
 - [ ] New PC build <!-- id: tp_001 -->
@@ -122,6 +140,10 @@ describe("proposed markdown generation", () => {
 
   it("surfaces partial progress both inline and in the touched summary", () => {
     const session = createSessionFromMarkdown(`# Stream Topics
+
+# Context
+
+Streaming gameplay of TerraFirmaGreg in Minecraft.
 
 ## Priority
 - [ ] Reliable AI for coding work <!-- id: tp_reliable -->
