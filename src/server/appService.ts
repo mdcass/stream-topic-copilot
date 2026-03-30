@@ -127,29 +127,34 @@ function normalizeResearchTriggerPhrase(value: string): string {
     .trim();
 }
 
-function startsWithResearchTrigger(text: string, triggerPhrase: string): boolean {
-  const normalizedText = normalizeResearchTriggerPhrase(text);
-  const normalizedTrigger = normalizeResearchTriggerPhrase(triggerPhrase);
-  if (normalizedTrigger.length === 0) {
-    return false;
-  }
+type ResearchTriggerBoundaryType = "utterance-start" | "clause-boundary";
 
-  return normalizedText.startsWith(normalizedTrigger) ||
-    (!normalizedTrigger.startsWith("i ") && normalizedText.startsWith(`i ${normalizedTrigger}`));
+interface ResearchTriggerMatch {
+  triggerPhrase: string;
+  startIndex: number;
+  endIndex: number;
+  boundaryType: ResearchTriggerBoundaryType;
+  prefixText: string;
 }
 
-function buildTriggerTrimPattern(triggerPhrase: string): RegExp {
+const RESEARCH_TRIGGER_FILLERS = ["and", "but", "so", "because", "well", "right"];
+
+function escapeForRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildResearchTriggerPattern(triggerPhrase: string, flags = "i"): RegExp {
   const tokens = normalizeResearchTriggerPhrase(triggerPhrase).split(" ").filter(Boolean);
   if (tokens.length === 0) {
     return /^\s*/;
   }
 
-  const optionalLeadingPronoun = tokens[0] === "i" ? "" : "(?:i[^a-zA-Z0-9]+)?";
-  return new RegExp(`^\\s*${optionalLeadingPronoun}${tokens.join("[^a-zA-Z0-9]+")}[^a-zA-Z0-9]*`, "i");
+  return new RegExp(tokens.map(escapeForRegExp).join("[^A-Za-z0-9]+"), flags);
 }
 
-function trimResearchTrigger(text: string, triggerPhrase: string): string {
-  return text.replace(buildTriggerTrimPattern(triggerPhrase), "").trim();
+function trimLeadingResearchTrigger(text: string, triggerPhrase: string): string {
+  const pattern = buildResearchTriggerPattern(triggerPhrase);
+  return text.replace(new RegExp(`^\\s*${pattern.source}(?:[^A-Za-z0-9]+)?`, "i"), "").trim();
 }
 
 function normalizeResearchTriggerPhrases(value: string[]): string[] {
@@ -160,19 +165,99 @@ function normalizeResearchTriggerPhrases(value: string[]): string[] {
   return normalized.length > 0 ? normalized : DEFAULT_RESEARCH_TRIGGER_PHRASES;
 }
 
-function matchingResearchTrigger(text: string, triggerPhrases: string[]): string | null {
-  const normalizedText = normalizeResearchTriggerPhrase(text);
-  const sortedTriggers = triggerPhrases
-    .slice()
-    .sort((left, right) => right.length - left.length);
+function isResearchWordChar(value: string | undefined): boolean {
+  return Boolean(value && /[A-Za-z0-9]/.test(value));
+}
 
-  for (const phrase of sortedTriggers) {
-    if (startsWithResearchTrigger(normalizedText, phrase)) {
-      return phrase;
+function trimTrailingWhitespace(value: string): string {
+  return value.replace(/\s+$/g, "");
+}
+
+function detectResearchTriggerBoundary(prefixText: string): ResearchTriggerBoundaryType | null {
+  const trimmedPrefix = trimTrailingWhitespace(prefixText);
+  if (!trimmedPrefix) {
+    return "utterance-start";
+  }
+
+  if (/[.?!,;:]$/.test(trimmedPrefix) || /\s[-–—]\s*$/.test(prefixText)) {
+    return "clause-boundary";
+  }
+
+  for (const filler of RESEARCH_TRIGGER_FILLERS) {
+    const fillerMatch = trimmedPrefix.match(new RegExp(`\\b${escapeForRegExp(filler)}\\b\\s*[,;:]?$`, "i"));
+    if (!fillerMatch || fillerMatch.index === undefined) {
+      continue;
+    }
+
+    const boundaryType = detectResearchTriggerBoundary(trimmedPrefix.slice(0, fillerMatch.index));
+    if (boundaryType) {
+      return boundaryType;
     }
   }
 
   return null;
+}
+
+function findResearchTriggerMatch(originalText: string, normalizedText: string, triggerPhrases: string[]): ResearchTriggerMatch | null {
+  if (!normalizedText) {
+    return null;
+  }
+
+  let bestMatch: ResearchTriggerMatch | null = null;
+  const sortedTriggers = triggerPhrases
+    .slice()
+    .sort((left, right) => right.length - left.length);
+
+  for (const triggerPhrase of sortedTriggers) {
+    const normalizedTrigger = normalizeResearchTriggerPhrase(triggerPhrase);
+    if (!normalizedTrigger || !normalizedText.includes(normalizedTrigger)) {
+      continue;
+    }
+
+    const pattern = buildResearchTriggerPattern(triggerPhrase, "ig");
+    for (const candidate of originalText.matchAll(pattern)) {
+      const startIndex = candidate.index;
+      if (startIndex === undefined) {
+        continue;
+      }
+
+      const matchedText = candidate[0];
+      const endIndex = startIndex + matchedText.length;
+      if (isResearchWordChar(originalText[startIndex - 1]) || isResearchWordChar(originalText[endIndex])) {
+        continue;
+      }
+
+      const prefixText = originalText.slice(0, startIndex);
+      const boundaryType = detectResearchTriggerBoundary(prefixText);
+      if (!boundaryType) {
+        continue;
+      }
+
+      const match: ResearchTriggerMatch = {
+        triggerPhrase,
+        startIndex,
+        endIndex,
+        boundaryType,
+        prefixText
+      };
+      if (
+        !bestMatch ||
+        match.startIndex < bestMatch.startIndex ||
+        (match.startIndex === bestMatch.startIndex && match.triggerPhrase.length > bestMatch.triggerPhrase.length)
+      ) {
+        bestMatch = match;
+      }
+    }
+  }
+
+  return bestMatch;
+}
+
+function createResearchEventSlice(event: TranscriptEvent, text: string): TranscriptEvent {
+  return {
+    ...event,
+    text
+  };
 }
 
 function renderResearchTranscript(lines: ResearchTranscriptLine[]): string {
@@ -184,21 +269,26 @@ function renderResearchTranscript(lines: ResearchTranscriptLine[]): string {
 
 function applyEventToResearchTranscriptLines(lines: ResearchTranscriptLine[], event: TranscriptEvent): ResearchTranscriptLine[] {
   const text = normalizeChunkEventText(event.text);
-  if (!text) {
-    return lines;
-  }
-
   const nextLines = lines.slice();
   const existingIndex = event.replaceLast
     ? nextLines.findIndex((line) => line.sourceId === event.sourceId && line.eventId === event.id)
     : -1;
 
   if (existingIndex >= 0) {
+    if (!text) {
+      nextLines.splice(existingIndex, 1);
+      return nextLines;
+    }
+
     nextLines[existingIndex] = {
       ...nextLines[existingIndex],
       text
     };
     return nextLines;
+  }
+
+  if (!text) {
+    return lines;
   }
 
   nextLines.push({
@@ -212,7 +302,7 @@ function applyEventToResearchTranscriptLines(lines: ResearchTranscriptLine[], ev
 
 function extractResearchQuestion(item: Pick<ResearchItem, "transcriptLines" | "triggerPhrase">): string {
   const combined = item.transcriptLines.map((line) => line.text).join(" ").replace(/\s+/g, " ").trim();
-  return trimResearchTrigger(combined, item.triggerPhrase);
+  return trimLeadingResearchTrigger(combined, item.triggerPhrase);
 }
 
 function createTopicRecord(topic: SessionSnapshot["document"]["topics"][string]): TopicRecord {
@@ -867,6 +957,9 @@ export class AppService {
     loaded.recordedAudioPaths ??= {};
     loaded.livePrompts ??= [];
     loaded.researchItems ??= [];
+    for (const item of loaded.researchItems) {
+      item.triggerEventId ??= item.transcriptLines[0]?.eventId ?? null;
+    }
     loaded.sessionSummary ??= createEmptySessionSummary();
     loaded.revisitableThemes ??= [];
     loaded.sessionRecap ??= createEmptySessionRecap();
@@ -1161,30 +1254,41 @@ export class AppService {
     }
 
     const normalizedText = normalizeChunkEventText(event.text);
-    const matchedTrigger = normalizedText.length > 0
-      ? matchingResearchTrigger(normalizedText, this.config.researchTriggerPhrases)
+    const normalizedTriggerText = normalizeResearchTriggerPhrase(normalizedText);
+    const triggerMatch = normalizedText.length > 0
+      ? findResearchTriggerMatch(event.text, normalizedTriggerText, this.config.researchTriggerPhrases)
       : null;
-    const isTrigger = Boolean(matchedTrigger);
     let activeItem = this.getCapturingResearchItem();
 
     const isSameOpeningReplacement = Boolean(
-      isTrigger &&
       activeItem &&
       event.replaceLast &&
       activeItem.triggerSourceId === event.sourceId &&
-      activeItem.transcriptLines.length <= 1
+      activeItem.triggerEventId === event.id
     );
 
-    if (isTrigger && activeItem && !isSameOpeningReplacement) {
-      await this.finalizeCapturingResearchItem(event.timestamp);
-      activeItem = null;
-    }
+    if (triggerMatch) {
+      if (activeItem && !isSameOpeningReplacement) {
+        const prefixEvent = createResearchEventSlice(event, triggerMatch.prefixText);
+        this.appendEventToResearchItem(activeItem, prefixEvent);
+        await this.finalizeCapturingResearchItem(event.timestamp);
+        activeItem = null;
+      }
 
-    if (isTrigger && !activeItem) {
-      activeItem = this.startResearchCapture(event, matchedTrigger ?? normalizedText);
+      if (!activeItem) {
+        activeItem = this.startResearchCapture(event, triggerMatch.triggerPhrase);
+      }
+
+      this.appendEventToResearchItem(activeItem, createResearchEventSlice(event, event.text.slice(triggerMatch.startIndex)));
+      return;
     }
 
     if (activeItem) {
+      if (isSameOpeningReplacement) {
+        this.appendEventToResearchItem(activeItem, createResearchEventSlice(event, ""));
+        return;
+      }
+
       this.appendEventToResearchItem(activeItem, event);
     }
   }
@@ -1205,6 +1309,7 @@ export class AppService {
       completedAt: null,
       lastUpdatedAt: startedAt,
       triggerSourceId: event.sourceId,
+      triggerEventId: event.id,
       question: "",
       transcript: "",
       transcriptLines: [],

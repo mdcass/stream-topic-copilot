@@ -35,7 +35,7 @@ The supporting markdown contract is:
 2. a required `# Context` block with freeform prose
 3. the `##` topic sections
 
-`researchTriggerPhrases` lives in app config and drives the triggered deep-research card flow.
+`researchTriggerPhrases` lives in app config and drives the triggered deep-research card flow. Matching is boundary-based: triggers fire at the start of an utterance or after a strong clause boundary, with conservative word-boundary checks and no implicit `"I "` expansion for shorter configured phrases.
 
 ## Artifact Model
 

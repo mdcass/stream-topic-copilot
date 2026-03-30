@@ -162,6 +162,36 @@ class ScriptedAnalysisProvider implements AnalysisProvider {
   }
 }
 
+function createNeutralAnalysisResult(input: AnalysisRunInput): AnalysisProviderResult {
+  return {
+    response: {
+      schemaVersion: "codexAnalysis.v1",
+      chunkId: input.chunk.id,
+      topicDecisions: [],
+      suggestions: {
+        activeTopics: [],
+        elaborationStarters: [],
+        adjacentNextTopics: [],
+        recoveryPrompts: []
+      },
+      offTopicObservations: [],
+      revisitableThemes: {
+        upserts: [],
+        merges: []
+      },
+      warnings: []
+    },
+    rawResponse: input.chunk.text,
+    latencyMs: 1
+  };
+}
+
+async function finalizeResearchCapture(service: AppService): Promise<void> {
+  const finalizeResearch = (service as unknown as { finalizeCapturingResearchItem: () => Promise<void>; }).finalizeCapturingResearchItem.bind(service);
+  await finalizeResearch();
+  await delay(10);
+}
+
 async function writeFakeNativeHelper(runtimeConfig: RuntimeConfig, script: string): Promise<void> {
   await fs.mkdir(path.dirname(runtimeConfig.nativeSystemAudioHelper), { recursive: true });
   await fs.writeFile(runtimeConfig.nativeSystemAudioHelper, script, { mode: 0o755 });
@@ -428,7 +458,7 @@ describe("app session flow", () => {
     expect(dismissResponse.body.session.livePrompts.find((prompt: { id: string; }) => prompt.id === promptId).dismissedAt).toBeTruthy();
   });
 
-  it("captures triggered research questions, returns answers with sources, and dismisses cards individually", async () => {
+  it("captures start-of-utterance research triggers, returns answers with sources, and dismisses cards individually", async () => {
     const runtimeConfig = await createRuntimeConfig();
     runtimeConfig.chunkWordThreshold = 999;
     runtimeConfig.chunkTimeThresholdSeconds = 999;
@@ -436,27 +466,7 @@ describe("app session flow", () => {
       runtimeConfig,
       new Map([["mock", new MockSttProvider()]]),
       new Map([["scripted", new ScriptedAnalysisProvider(
-        async (input) => ({
-          response: {
-            schemaVersion: "codexAnalysis.v1",
-            chunkId: input.chunk.id,
-            topicDecisions: [],
-            suggestions: {
-              activeTopics: [],
-              elaborationStarters: [],
-              adjacentNextTopics: [],
-              recoveryPrompts: []
-            },
-            offTopicObservations: [],
-            revisitableThemes: {
-              upserts: [],
-              merges: []
-            },
-            warnings: []
-          },
-          rawResponse: input.chunk.text,
-          latencyMs: 1
-        }),
+        async (input) => createNeutralAnalysisResult(input),
         async (input) => ({
           response: {
             schemaVersion: "codexResearch.v1",
@@ -498,9 +508,7 @@ describe("app session flow", () => {
       .send({ text: "Perhaps it's temperature related or a missing resource." })
       .expect(200);
 
-    const finalizeResearch = (service as unknown as { finalizeCapturingResearchItem: () => Promise<void>; }).finalizeCapturingResearchItem.bind(service);
-    await finalizeResearch();
-    await delay(10);
+    await finalizeResearchCapture(service);
 
     let stateResponse = await request(app).get("/api/state").expect(200);
     expect(stateResponse.body.activeSession.researchItems).toHaveLength(1);
@@ -521,6 +529,190 @@ describe("app session flow", () => {
     expect(stateResponse.body.activeSession.researchItems.find((item: { id: string; }) => item.id === itemId).dismissedAt).toBeTruthy();
   });
 
+  it("starts research when a trigger appears after a comma boundary", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.chunkWordThreshold = 999;
+    runtimeConfig.chunkTimeThresholdSeconds = 999;
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["mock", new MockSttProvider()]]),
+      new Map([["mock", new MockAnalysisProvider()]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        captureSources: [{
+          id: "mock-mic-default",
+          kind: "microphone",
+          name: "Mock Studio Mic"
+        }]
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "This is odd, I'm wondering why nights look desaturated." })
+      .expect(200);
+
+    const stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(1);
+    expect(stateResponse.body.activeSession.researchItems[0].status).toBe("capturing");
+    expect(stateResponse.body.activeSession.researchItems[0].question).toBe("why nights look desaturated.");
+    expect(stateResponse.body.activeSession.researchItems[0].transcriptLines[0].text).toBe("I'm wondering why nights look desaturated.");
+  });
+
+  it("starts research when a trigger appears after sentence punctuation", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.chunkWordThreshold = 999;
+    runtimeConfig.chunkTimeThresholdSeconds = 999;
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["mock", new MockSttProvider()]]),
+      new Map([["mock", new MockAnalysisProvider()]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        captureSources: [{
+          id: "mock-mic-default",
+          kind: "microphone",
+          name: "Mock Studio Mic"
+        }]
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "The sky looks wrong. I'm wondering why nights look desaturated." })
+      .expect(200);
+
+    const stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(1);
+    expect(stateResponse.body.activeSession.researchItems[0].question).toBe("why nights look desaturated.");
+    expect(stateResponse.body.activeSession.researchItems[0].transcriptLines[0].text).toBe("I'm wondering why nights look desaturated.");
+  });
+
+  it("does not trigger research on arbitrary mid-sentence substrings", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.chunkWordThreshold = 999;
+    runtimeConfig.chunkTimeThresholdSeconds = 999;
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["mock", new MockSttProvider()]]),
+      new Map([["mock", new MockAnalysisProvider()]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        captureSources: [{
+          id: "mock-mic-default",
+          kind: "microphone",
+          name: "Mock Studio Mic"
+        }]
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "The thing I am not wondering about is the temperature system." })
+      .expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "We need to researchable tools, apparently." })
+      .expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "This engineering wonderingly thing is unrelated." })
+      .expect(200);
+
+    const stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(0);
+  });
+
+  it("requires exact configured trigger forms while still allowing boundary matches for their own phrase", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.chunkWordThreshold = 999;
+    runtimeConfig.chunkTimeThresholdSeconds = 999;
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["mock", new MockSttProvider()]]),
+      new Map([["mock", new MockAnalysisProvider()]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        captureSources: [{
+          id: "mock-mic-default",
+          kind: "microphone",
+          name: "Mock Studio Mic"
+        }],
+        researchTriggerPhrases: ["need to research"]
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "I need to research whether this is nutrition related." })
+      .expect(200);
+
+    let stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(0);
+
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "Right, need to research whether this is nutrition related." })
+      .expect(200);
+
+    stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(1);
+    expect(stateResponse.body.activeSession.researchItems[0].triggerPhrase).toBe("need to research");
+    expect(stateResponse.body.activeSession.researchItems[0].question).toBe("whether this is nutrition related.");
+
+    await request(app)
+      .post("/api/session/end")
+      .send({ status: "finished" })
+      .expect(200);
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        captureSources: [{
+          id: "mock-mic-default",
+          kind: "microphone",
+          name: "Mock Studio Mic"
+        }],
+        researchTriggerPhrases: ["I need to research"]
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    await request(app)
+      .post("/api/session/mock-transcript")
+      .send({ text: "I need to research whether this is temperature related." })
+      .expect(200);
+
+    stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(1);
+    expect(stateResponse.body.activeSession.researchItems[0].triggerPhrase).toBe("I need to research");
+    expect(stateResponse.body.activeSession.researchItems[0].question).toBe("whether this is temperature related.");
+  });
+
   it("closes the current research item and starts a new one when a different trigger phrase is spoken again", async () => {
     const runtimeConfig = await createRuntimeConfig();
     runtimeConfig.chunkWordThreshold = 999;
@@ -530,27 +722,7 @@ describe("app session flow", () => {
       runtimeConfig,
       new Map([["mock", new MockSttProvider()]]),
       new Map([["scripted", new ScriptedAnalysisProvider(
-        async (input) => ({
-          response: {
-            schemaVersion: "codexAnalysis.v1",
-            chunkId: input.chunk.id,
-            topicDecisions: [],
-            suggestions: {
-              activeTopics: [],
-              elaborationStarters: [],
-              adjacentNextTopics: [],
-              recoveryPrompts: []
-            },
-            offTopicObservations: [],
-            revisitableThemes: {
-              upserts: [],
-              merges: []
-            },
-            warnings: []
-          },
-          rawResponse: input.chunk.text,
-          latencyMs: 1
-        }),
+        async (input) => createNeutralAnalysisResult(input),
         async (input) => {
           seenQuestions.push(input.item.question);
           return {
@@ -589,7 +761,7 @@ describe("app session flow", () => {
       .expect(200);
     await request(app)
       .post("/api/session/mock-transcript")
-      .send({ text: "I need to research whether it's tied to nutrition instead." })
+      .send({ text: "need to research whether it's tied to nutrition instead." })
       .expect(200);
     await delay(10);
 
@@ -600,7 +772,76 @@ describe("app session flow", () => {
     expect(stateResponse.body.activeSession.researchItems[1].status).toBe("ready");
     expect(stateResponse.body.activeSession.researchItems[1].question).not.toContain("need to research");
     expect(stateResponse.body.activeSession.researchItems[1].question).not.toContain("nutrition instead");
+    expect(stateResponse.body.activeSession.researchItems[1].transcript).not.toContain("need to research whether it's tied");
     expect(stateResponse.body.activeSession.researchItems[0].triggerPhrase).toBe("need to research");
+  });
+
+  it("updates a boundary-triggered capture on replaceLast revisions without duplicating text", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.sttProvider = "whisper";
+    runtimeConfig.chunkWordThreshold = 999;
+    runtimeConfig.chunkTimeThresholdSeconds = 999;
+    const whisperProvider = new StreamingWhisperProvider();
+
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["whisper", whisperProvider]]),
+      new Map([["mock", new MockAnalysisProvider()]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        sttProvider: "whisper",
+        captureSources: [{
+          id: "stream-mic",
+          kind: "microphone",
+          name: "Stream Mic"
+        }]
+      })
+      .expect(200);
+
+    await request(app).post("/api/session/start").expect(200);
+    const startedAt = Date.now();
+
+    await whisperProvider.emit({
+      id: "evt_trigger",
+      timestamp: new Date(startedAt).toISOString(),
+      text: "This is odd, I'm wondering why nights look",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone",
+      replaceLast: false
+    });
+    await whisperProvider.emit({
+      id: "evt_trigger",
+      timestamp: new Date(startedAt + 200).toISOString(),
+      text: "This is odd, I'm wondering why nights look desaturated.",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone",
+      replaceLast: true
+    });
+    await whisperProvider.emit({
+      id: "evt_followup",
+      timestamp: new Date(startedAt + 4_000).toISOString(),
+      text: "Maybe it's tied to cold exposure.",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone",
+      replaceLast: false
+    });
+
+    const stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.researchItems).toHaveLength(1);
+    expect(stateResponse.body.activeSession.researchItems[0].status).toBe("capturing");
+    expect(stateResponse.body.activeSession.researchItems[0].transcriptLines).toHaveLength(2);
+    expect(stateResponse.body.activeSession.researchItems[0].transcriptLines[0].text).toBe("I'm wondering why nights look desaturated.");
+    expect(stateResponse.body.activeSession.researchItems[0].transcriptLines[0].text).not.toContain("This is odd,");
+    expect(stateResponse.body.activeSession.researchItems[0].question).toBe("why nights look desaturated. Maybe it's tied to cold exposure.");
+    expect(stateResponse.body.activeSession.researchItems[0].question).not.toContain("why nights look why nights look");
   });
 
   it("keeps failed research cards visible when the research run errors", async () => {
@@ -611,27 +852,7 @@ describe("app session flow", () => {
       runtimeConfig,
       new Map([["mock", new MockSttProvider()]]),
       new Map([["scripted", new ScriptedAnalysisProvider(
-        async (input) => ({
-          response: {
-            schemaVersion: "codexAnalysis.v1",
-            chunkId: input.chunk.id,
-            topicDecisions: [],
-            suggestions: {
-              activeTopics: [],
-              elaborationStarters: [],
-              adjacentNextTopics: [],
-              recoveryPrompts: []
-            },
-            offTopicObservations: [],
-            revisitableThemes: {
-              upserts: [],
-              merges: []
-            },
-            warnings: []
-          },
-          rawResponse: input.chunk.text,
-          latencyMs: 1
-        }),
+        async (input) => createNeutralAnalysisResult(input),
         async () => {
           throw new Error("research failed");
         }
@@ -658,9 +879,7 @@ describe("app session flow", () => {
       .send({ text: "I'm wondering why the game goes black and white at night." })
       .expect(200);
 
-    const finalizeResearch = (service as unknown as { finalizeCapturingResearchItem: () => Promise<void>; }).finalizeCapturingResearchItem.bind(service);
-    await finalizeResearch();
-    await delay(10);
+    await finalizeResearchCapture(service);
 
     const stateResponse = await request(app).get("/api/state").expect(200);
     expect(stateResponse.body.activeSession.researchItems[0].status).toBe("failed");

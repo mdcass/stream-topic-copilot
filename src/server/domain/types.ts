@@ -271,6 +271,7 @@ export interface ResearchItem {
   completedAt: string | null;
   lastUpdatedAt: string;
   triggerSourceId: string | null;
+  triggerEventId?: string | null;
   question: string;
   transcript: string;
   transcriptLines: ResearchTranscriptLine[];
