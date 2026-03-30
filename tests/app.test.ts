@@ -1296,6 +1296,154 @@ esac
       .expect(200);
   });
 
+  it("does not commit punctuation-only filler into display or transcript artifacts", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.sttProvider = "whisper";
+    runtimeConfig.chunkWordThreshold = 1;
+    runtimeConfig.chunkTimeThresholdSeconds = 1;
+    const whisperProvider = new StreamingWhisperProvider();
+
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["whisper", whisperProvider]]),
+      new Map([["mock", new MockAnalysisProvider()]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        sttProvider: "whisper",
+        captureSources: [{
+          id: "stream-mic",
+          kind: "microphone",
+          name: "Stream Mic"
+        }]
+      })
+      .expect(200);
+
+    const startResponse = await request(app).post("/api/session/start").expect(200);
+    const sessionId = startResponse.body.session.id;
+
+    await whisperProvider.emit({
+      id: "raw_good_1",
+      timestamp: "2026-03-16T10:00:00.000Z",
+      text: "Cooling still feels wrong.",
+      operation: "final",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone"
+    });
+    await whisperProvider.emit({
+      id: "raw_noise_1",
+      timestamp: "2026-03-16T10:00:06.000Z",
+      text: ". .",
+      operation: "start",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone"
+    });
+    await whisperProvider.emit({
+      id: "raw_noise_2",
+      timestamp: "2026-03-16T10:00:12.000Z",
+      text: "[ Silence ]",
+      operation: "marker",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone"
+    });
+
+    const stateResponse = await request(app).get("/api/state").expect(200);
+    expect(stateResponse.body.activeSession.displayTranscript.committedLines.map((line: { text: string; }) => line.text)).toEqual([
+      "Cooling still feels wrong."
+    ]);
+
+    await request(app)
+      .post("/api/session/end")
+      .send({ status: "finished" })
+      .expect(200);
+
+    const sessionDir = path.join(runtimeConfig.sessionsDir, sessionId);
+    const committedLog = await fs.readFile(path.join(sessionDir, "transcript.committed.jsonl"), "utf8");
+    const chunkLog = await fs.readFile(path.join(sessionDir, "transcript.chunks.jsonl"), "utf8");
+
+    expect(committedLog).toContain("Cooling still feels wrong.");
+    expect(committedLog).not.toContain("\"text\":\". .\"");
+    expect(chunkLog).toContain("Cooling still feels wrong.");
+    expect(chunkLog).not.toContain("[Stream Mic] . .");
+  });
+
+  it("collapses same-timestamp competing starts into one stronger committed segment", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    runtimeConfig.sttProvider = "whisper";
+    runtimeConfig.chunkWordThreshold = 1;
+    runtimeConfig.chunkTimeThresholdSeconds = 1;
+    const whisperProvider = new StreamingWhisperProvider();
+
+    const service = new AppService(
+      runtimeConfig,
+      new Map([["whisper", whisperProvider]]),
+      new Map([["mock", new MockAnalysisProvider()]])
+    );
+    await service.initialize();
+    const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, process.cwd());
+
+    await request(app)
+      .post("/api/config")
+      .send({
+        sttProvider: "whisper",
+        captureSources: [{
+          id: "stream-mic",
+          kind: "microphone",
+          name: "Stream Mic"
+        }]
+      })
+      .expect(200);
+
+    const startResponse = await request(app).post("/api/session/start").expect(200);
+    const sessionId = startResponse.body.session.id;
+
+    await whisperProvider.emit({
+      id: "raw_1",
+      timestamp: "2026-03-16T10:00:00.000Z",
+      text: "I need to research the recommended family.",
+      operation: "start",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone"
+    });
+    await whisperProvider.emit({
+      id: "raw_2",
+      timestamp: "2026-03-16T10:00:00.000Z",
+      text: "I need to research the recommended fan direction for this case and whether negative pressure could be",
+      operation: "start",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone"
+    });
+    await whisperProvider.emit({
+      id: "raw_3",
+      timestamp: "2026-03-16T10:00:06.000Z",
+      text: "could be the problem.",
+      operation: "start",
+      sourceId: "stream-mic",
+      sourceName: "Stream Mic",
+      sourceKind: "microphone"
+    });
+
+    await request(app)
+      .post("/api/session/end")
+      .send({ status: "finished" })
+      .expect(200);
+
+    const sessionDir = path.join(runtimeConfig.sessionsDir, sessionId);
+    const committedLog = await fs.readFile(path.join(sessionDir, "transcript.committed.jsonl"), "utf8");
+
+    expect(committedLog).toContain("I need to research the recommended fan direction for this case and whether negative pressure could be");
+    expect(committedLog).not.toContain("\"text\":\"I need to research the recommended family.\"");
+  });
+
   it("ends a session even if the native capture helper ignores SIGTERM", async () => {
     const runtimeConfig = await createRuntimeConfig();
     runtimeConfig.sttProvider = "whisper";

@@ -113,4 +113,38 @@ describe("transcript display projection", () => {
     expect(display.committedLines).toHaveLength(0);
     expect(display.activeLines).toHaveLength(0);
   });
+
+  it("suppresses punctuation-only filler from committed and draft rows", () => {
+    const state = createState();
+    state.committedSegments.push({
+      segmentId: "seg_1",
+      sourceId: "src_1",
+      sourceName: "Streamer Mic",
+      sourceKind: "microphone",
+      text: ". .",
+      startedAt: "2026-03-16T10:00:00.000Z",
+      endedAt: "2026-03-16T10:00:00.000Z",
+      committedAt: "2026-03-16T10:00:00.000Z",
+      rawHypothesisIds: ["raw_1"],
+      providerUtteranceId: null
+    });
+    state.activeDrafts.push({
+      draftId: "draft_1",
+      sourceId: "src_1",
+      sourceName: "Streamer Mic",
+      sourceKind: "microphone",
+      text: ". .",
+      startedAt: "2026-03-16T10:00:03.000Z",
+      lastUpdatedAt: "2026-03-16T10:00:04.000Z",
+      rawHypothesisIds: ["raw_2"],
+      providerUtteranceId: null,
+      latestOperation: "start",
+      finalHint: false
+    });
+
+    const display = buildDisplayTranscript(state);
+
+    expect(display.committedLines).toHaveLength(0);
+    expect(display.activeLines).toHaveLength(0);
+  });
 });

@@ -53,6 +53,22 @@ describe("transcript assembler", () => {
     expect(state.activeDrafts[0].text).toBe("second thought");
   });
 
+  it("treats same-timestamp competing starts as one draft and keeps the stronger candidate", () => {
+    const state = createEmptyTranscriptAssemblerState();
+
+    applyRawTranscriptHypothesis(state, hypothesis("raw_1", "2026-03-16T10:00:00.000Z", "I need to research the recommended family.", "start"));
+    const result = applyRawTranscriptHypothesis(
+      state,
+      hypothesis("raw_2", "2026-03-16T10:00:00.000Z", "I need to research the recommended fan direction for this case and whether negative pressure could be", "start")
+    );
+
+    expect(result.committedSegments).toHaveLength(0);
+    expect(state.committedSegments).toHaveLength(0);
+    expect(state.activeDrafts).toHaveLength(1);
+    expect(state.activeDrafts[0].text).toBe("I need to research the recommended fan direction for this case and whether negative pressure could be");
+    expect(state.activeDrafts[0].rawHypothesisIds).toEqual(["raw_1", "raw_2"]);
+  });
+
   it("commits a final hypothesis immediately", () => {
     const state = createEmptyTranscriptAssemblerState();
 
@@ -101,6 +117,33 @@ describe("transcript assembler", () => {
     expect(result.committedSegments).toHaveLength(1);
     expect(result.committedSegments[0].text).toBe("hello there");
     expect(state.committedSegments).toHaveLength(1);
+  });
+
+  it("does not let a same-timestamp marker prematurely commit a competing draft", () => {
+    const state = createEmptyTranscriptAssemblerState();
+
+    applyRawTranscriptHypothesis(state, hypothesis("raw_1", "2026-03-16T10:00:00.000Z", "I started the...", "start"));
+    const markerResult = applyRawTranscriptHypothesis(state, hypothesis("raw_2", "2026-03-16T10:00:00.000Z", "[BLANK_AUDIO]", "marker"));
+    const reviseResult = applyRawTranscriptHypothesis(
+      state,
+      hypothesis("raw_3", "2026-03-16T10:00:05.000Z", "I started the new PC build this week and the cooling issue is still not fully solved.", "revise")
+    );
+
+    expect(markerResult.committedSegments).toHaveLength(0);
+    expect(reviseResult.committedSegments).toHaveLength(0);
+    expect(state.committedSegments).toHaveLength(0);
+    expect(state.activeDrafts).toHaveLength(1);
+    expect(state.activeDrafts[0].text).toBe("I started the new PC build this week and the cooling issue is still not fully solved.");
+  });
+
+  it("does not commit punctuation-only filler drafts", () => {
+    const state = createEmptyTranscriptAssemblerState();
+
+    applyRawTranscriptHypothesis(state, hypothesis("raw_1", "2026-03-16T10:00:00.000Z", ". .", "start"));
+    const result = applyRawTranscriptHypothesis(state, hypothesis("raw_2", "2026-03-16T10:00:04.000Z", "[BLANK_AUDIO]", "marker"));
+
+    expect(result.committedSegments).toHaveLength(0);
+    expect(state.committedSegments).toHaveLength(0);
   });
 
   it("force-commits all remaining drafts", () => {

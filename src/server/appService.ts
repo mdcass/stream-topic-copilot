@@ -14,6 +14,7 @@ import {
   rebuildTranscriptAssemblerState
 } from "./domain/transcript/assembler.js";
 import { buildDisplayTranscript, createEmptyDisplayTranscript } from "./domain/transcript/display.js";
+import { normalizeTranscriptLineText } from "./domain/transcript/text.js";
 import { buildApproximateSrt } from "./domain/transcript/subtitles.js";
 import {
   type CommittedTranscriptSegment,
@@ -394,19 +395,6 @@ function createChunkText(segments: CommittedTranscriptSegment[]): string {
     .filter((line) => !line.endsWith("] "))
     .join("\n")
     .trim();
-}
-
-function normalizeTranscriptLineText(text: string): string {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  if (!normalized) {
-    return "";
-  }
-
-  if ((/^\[[^\]]+\]$/).test(normalized) || (/^\([^)]+\)$/).test(normalized)) {
-    return "";
-  }
-
-  return normalized;
 }
 
 function shouldPreserveTopicStateOnLowSignal(currentState: TopicState, nextState: TopicState): boolean {
@@ -1826,14 +1814,18 @@ export class AppService {
     this.activeSession.displayTranscript = buildDisplayTranscript(this.activeSession.transcript);
   }
 
-  private async recordCommittedSegments(segments: CommittedTranscriptSegment[]): Promise<void> {
-    if (!this.activeSession || segments.length === 0) {
+  private async syncCommittedTranscriptArtifact(): Promise<void> {
+    if (!this.activeSession) {
       return;
     }
 
-    for (const segment of segments) {
-      await this.fileStore.appendJsonl(this.activeSession.id, "transcript.committed.jsonl", segment);
-    }
+    const content = this.activeSession.transcript.committedSegments
+      .map((segment) => JSON.stringify(segment))
+      .join("\n");
+    await this.fileStore.writeFile(
+      path.join(this.fileStore.sessionDir(this.activeSession.id), "transcript.committed.jsonl"),
+      content ? `${content}\n` : ""
+    );
   }
 
   private pendingCommittedSegments(): CommittedTranscriptSegment[] {
@@ -1857,7 +1849,9 @@ export class AppService {
 
     const committedSegments = forceCommitAllTranscriptDrafts(this.activeSession.transcript, timestamp);
     this.refreshActiveSessionDisplayTranscript();
-    await this.recordCommittedSegments(committedSegments);
+    if (committedSegments.length > 0) {
+      await this.syncCommittedTranscriptArtifact();
+    }
     for (const segment of committedSegments) {
       await this.processResearchSegment(segment);
     }
@@ -1879,13 +1873,16 @@ export class AppService {
     this.refreshActiveSessionDisplayTranscript();
 
     await this.fileStore.appendJsonl(this.activeSession.id, "transcript.events.jsonl", hypothesis);
-    await this.recordCommittedSegments(committedSegments);
+    if (committedSegments.length > 0) {
+      await this.syncCommittedTranscriptArtifact();
+    }
     for (const segment of committedSegments) {
       await this.processResearchSegment(segment);
     }
 
     const chunk = this.buildChunk(false);
     if (chunk) {
+      await this.syncCommittedTranscriptArtifact();
       await this.runAnalysis(chunk);
       return;
     }
@@ -1955,6 +1952,7 @@ export class AppService {
       return;
     }
 
+    await this.syncCommittedTranscriptArtifact();
     if (analyze) {
       await this.runAnalysis(chunk);
       return;

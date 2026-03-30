@@ -1007,8 +1007,23 @@ function renderResearchPane(session) {
   container.innerHTML = "";
 
   const heading = document.createElement("div");
-  heading.className = "fw-semibold text-body-emphasis";
-  heading.textContent = "Research";
+  heading.className = "d-flex flex-column gap-1";
+
+  const title = document.createElement("div");
+  title.className = "fw-semibold text-body-emphasis";
+  title.textContent = "Research";
+  heading.appendChild(title);
+
+  const triggerPhrases = (state.data?.config?.researchTriggerPhrases || [])
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (triggerPhrases.length) {
+    const triggerSummary = document.createElement("div");
+    triggerSummary.className = "small text-body-secondary";
+    triggerSummary.textContent = `Triggers: ${triggerPhrases.join(" · ")}`;
+    heading.appendChild(triggerSummary);
+  }
+
   container.appendChild(heading);
 
   if (!session) {

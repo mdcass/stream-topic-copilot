@@ -4,16 +4,9 @@ import type {
   TranscriptAssemblerState,
   TranscriptDraft
 } from "../types.js";
+import { isMarkerText, normalizeTranscriptLineText, transcriptTextQualityScore } from "./text.js";
 
-const MARKER_PATTERN = /^(?:\[[^\]]+\]|\([^)]+\))$/;
-
-function normalizeTranscriptText(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
-function isMarkerText(text: string): boolean {
-  return MARKER_PATTERN.test(text.trim());
-}
+const COMPETING_SNAPSHOT_WINDOW_MS = 250;
 
 function createSegmentId(state: TranscriptAssemblerState): string {
   return `seg_${String(state.committedSegments.length + 1).padStart(4, "0")}`;
@@ -25,7 +18,7 @@ function createDraftFromHypothesis(hypothesis: RawTranscriptHypothesis): Transcr
     sourceId: hypothesis.sourceId,
     sourceName: hypothesis.sourceName,
     sourceKind: hypothesis.sourceKind,
-    text: normalizeTranscriptText(hypothesis.text),
+    text: hypothesis.text.replace(/\s+/g, " ").trim(),
     startedAt: hypothesis.timestamp,
     lastUpdatedAt: hypothesis.timestamp,
     rawHypothesisIds: [hypothesis.id],
@@ -36,11 +29,11 @@ function createDraftFromHypothesis(hypothesis: RawTranscriptHypothesis): Transcr
 }
 
 function shouldCommitText(text: string): boolean {
-  return Boolean(text) && !isMarkerText(text);
+  return normalizeTranscriptLineText(text).length > 0 && !isMarkerText(text);
 }
 
 function commitDraft(state: TranscriptAssemblerState, draft: TranscriptDraft, committedAt: string): CommittedTranscriptSegment | null {
-  const text = normalizeTranscriptText(draft.text);
+  const text = normalizeTranscriptLineText(draft.text);
   if (!shouldCommitText(text)) {
     return null;
   }
@@ -90,7 +83,7 @@ function appendRecentRawHypothesis(state: TranscriptAssemblerState, hypothesis: 
 }
 
 function reviseDraft(existingDraft: TranscriptDraft, hypothesis: RawTranscriptHypothesis): TranscriptDraft {
-  const text = normalizeTranscriptText(hypothesis.text);
+  const text = hypothesis.text.replace(/\s+/g, " ").trim();
   return {
     ...existingDraft,
     draftId: existingDraft.draftId,
@@ -121,6 +114,39 @@ function shouldTreatAsRevision(existingDraft: TranscriptDraft | null, hypothesis
   return false;
 }
 
+function isCompetingSnapshot(existingDraft: TranscriptDraft | null, hypothesis: RawTranscriptHypothesis): boolean {
+  if (!existingDraft) {
+    return false;
+  }
+
+  const existingTime = Date.parse(existingDraft.lastUpdatedAt);
+  const nextTime = Date.parse(hypothesis.timestamp);
+  if (Number.isNaN(existingTime) || Number.isNaN(nextTime)) {
+    return false;
+  }
+
+  return Math.abs(nextTime - existingTime) <= COMPETING_SNAPSHOT_WINDOW_MS;
+}
+
+function mergeCompetingHypothesis(existingDraft: TranscriptDraft, hypothesis: RawTranscriptHypothesis): TranscriptDraft {
+  const nextText = hypothesis.text.replace(/\s+/g, " ").trim();
+  const existingScore = transcriptTextQualityScore(existingDraft.text);
+  const nextScore = transcriptTextQualityScore(nextText);
+  const preferNext = nextScore > existingScore;
+
+  return {
+    ...existingDraft,
+    sourceName: hypothesis.sourceName,
+    sourceKind: hypothesis.sourceKind,
+    text: preferNext ? nextText : existingDraft.text,
+    lastUpdatedAt: hypothesis.timestamp >= existingDraft.lastUpdatedAt ? hypothesis.timestamp : existingDraft.lastUpdatedAt,
+    rawHypothesisIds: [...existingDraft.rawHypothesisIds, hypothesis.id],
+    providerUtteranceId: hypothesis.providerUtteranceId ?? existingDraft.providerUtteranceId,
+    latestOperation: preferNext ? hypothesis.operation : existingDraft.latestOperation,
+    finalHint: existingDraft.finalHint || Boolean(hypothesis.isFinal) || hypothesis.operation === "final"
+  };
+}
+
 export function createEmptyTranscriptAssemblerState(): TranscriptAssemblerState {
   return {
     recentRawHypotheses: [],
@@ -142,6 +168,10 @@ export function applyRawTranscriptHypothesis(
   const existingDraft = state.activeDrafts.find((draft) => draft.sourceId === hypothesis.sourceId) ?? null;
 
   if (hypothesis.operation === "marker") {
+    if (isCompetingSnapshot(existingDraft, hypothesis)) {
+      return { committedSegments };
+    }
+
     const removedDraft = removeDraft(state, hypothesis.sourceId);
     if (removedDraft) {
       const committed = commitDraft(state, removedDraft, hypothesis.timestamp);
@@ -150,6 +180,13 @@ export function applyRawTranscriptHypothesis(
       }
       state.revision += 1;
     }
+    return { committedSegments };
+  }
+
+  if (hypothesis.operation === "start" && isCompetingSnapshot(existingDraft, hypothesis)) {
+    const nextDraft = mergeCompetingHypothesis(existingDraft as TranscriptDraft, hypothesis);
+    replaceDraft(state, nextDraft);
+    state.revision += 1;
     return { committedSegments };
   }
 
