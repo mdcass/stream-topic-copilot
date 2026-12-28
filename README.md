@@ -121,6 +121,8 @@ ANALYSIS_PROVIDER_COMMAND=codex exec --skip-git-repo-check --color never
 ANALYSIS_STRUCTURED_OUTPUT_FLAG=--output-schema
 ```
 
+Leave `--model` / `-m` out of `ANALYSIS_PROVIDER_COMMAND` to use your configured Codex default model. An explicit model flag overrides that default and can fail if the selected model is unavailable to your signed-in account. Restart the app after changing `.env`.
+
 If you want to re-check desktop audio routing:
 
 ```bash
@@ -132,6 +134,8 @@ Real audio, permissions, and live provider workflows are operator-owned. Agents 
 ## Session Artifacts
 
 Per-session outputs are written to `sessions/<session-id>/`.
+
+Stopping the server with Ctrl+C or SIGTERM closes the active session as **interrupted** and writes a local recap from saved topics and analysis. After a hard kill or crash, the next startup recovers any session still marked active and uses its last saved activity as the end time. Interrupted sessions appear in history with a recap and can still be resumed. Use **End Session** in the app for the full recap from the configured analysis provider.
 
 Most useful files:
 

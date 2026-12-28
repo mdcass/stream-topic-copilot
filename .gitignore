@@ -8,3 +8,4 @@
 /coverage/
 /tmp/
 /data/config.local.json
+/.playwright-mcp

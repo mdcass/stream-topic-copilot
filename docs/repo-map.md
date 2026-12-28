@@ -57,6 +57,8 @@ High-signal artifacts:
 
 Treat these as local artifacts, not committed source-of-truth project docs.
 
+`SIGINT` and `SIGTERM` interrupt the live session. Once the server binds on startup, it recovers saved `active` sessions before serving API requests. Both paths commit any remaining saved transcript drafts, write a recap from existing analysis, and save the `interrupted` snapshot after writing the review artifacts. Interrupted sessions remain resumable. Recovery and shutdown do not start a new provider run.
+
 Transcript flow is now split into three layers:
 
 1. providers emit raw transcript hypotheses
@@ -76,4 +78,4 @@ Research capture and chunking should not depend on provider revision details dir
 - Skill path: `skills/latest-session/SKILL.md`
 - Helper command: `npm run session:latest -- --json`
 
-The helper resolves the newest finished session by default and returns recap-first artifact metadata. It accepts `--session <id-or-path>` when a task needs a specific session.
+The helper resolves the most recently ended session, including interrupted sessions, and returns recap-first artifact metadata. It accepts `--session <id-or-path>` when a task needs a specific session.

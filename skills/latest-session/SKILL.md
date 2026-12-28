@@ -1,6 +1,6 @@
 ---
 name: latest-session
-description: Answer questions about the most recent finished Stream Topic Copilot session, or a specific session when provided, using the repo helper and recap-first artifact selection.
+description: Answer questions about the most recently ended Stream Topic Copilot session, or a specific session when provided, using the repo helper and recap-first artifact selection.
 ---
 
 # Latest Session
@@ -9,7 +9,7 @@ Use this skill when the user asks what happened in the latest session, what they
 
 ## Workflow
 
-1. Run `npm run session:latest -- --json` to resolve the newest finished session.
+1. Run `npm run session:latest -- --json` to resolve the most recently ended session, including interrupted sessions.
 2. If the user names a session id or path, run `npm run session:latest -- --json --session <value>`.
 3. Read preferred artifacts first.
 4. Fall back to transcript chunks or analysis responses only if the recap/summary is missing or too vague for the question.

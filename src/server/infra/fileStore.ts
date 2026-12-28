@@ -89,7 +89,14 @@ export class FileStore {
   async saveSession(session: SessionSnapshot): Promise<void> {
     const sessionDir = this.sessionDir(session.id);
     await ensureDir(sessionDir);
-    await fs.writeFile(path.join(sessionDir, "session.json"), JSON.stringify(session, null, 2));
+    const target = path.join(sessionDir, "session.json");
+    const temporary = path.join(sessionDir, `.session-${crypto.randomUUID()}.tmp`);
+    try {
+      await fs.writeFile(temporary, JSON.stringify(session, null, 2));
+      await fs.rename(temporary, target);
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
   }
 
   async writeProposedMarkdown(session: SessionSnapshot, content: string): Promise<void> {
@@ -106,16 +113,22 @@ export class FileStore {
 
   async readJsonl<T>(sessionId: string, fileName: string): Promise<T[]> {
     const target = path.join(this.sessionDir(sessionId), fileName);
-    try {
-      const content = await fs.readFile(target, "utf8");
-      return content
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as T);
-    } catch (error) {
-      return [];
+    const content = await fs.readFile(target, "utf8").catch(() => "");
+    const records: T[] = [];
+    for (const line of content.split(/\r?\n/)) {
+      if (!line.trim()) {
+        continue;
+      }
+      try {
+        records.push(JSON.parse(line) as T);
+      } catch (error) {
+        // A hard kill can leave a partial record. Other lines remain usable.
+        if (!(error instanceof SyntaxError)) {
+          throw error;
+        }
+      }
     }
+    return records;
   }
 
   async loadSession(sessionId: string): Promise<SessionSnapshot | null> {

@@ -4,6 +4,12 @@ import "highlight.js/styles/atom-one-light.css";
 import "bootstrap";
 import hljs from "highlight.js/lib/core";
 import markdown from "highlight.js/lib/languages/markdown";
+import {
+  deriveCurrentTopicSelection,
+  deriveVisibleRootTopics,
+  isTopicRenderableInLive,
+  shouldDeferLiveMarkdownRender
+} from "./liveTopics.js";
 
 hljs.registerLanguage("markdown", markdown);
 
@@ -20,6 +26,9 @@ const state = {
     textByKey: new Map()
   },
   transcriptAutoFollow: true,
+  stickyCurrentRootTopicId: null,
+  stickyCurrentRootTopicExpiresAt: null,
+  openTopicDropdownTopicId: null,
   captureSourceRender: {
     optionsSignature: "",
     selectedSignature: ""
@@ -29,6 +38,7 @@ const state = {
 
 const topicStates = ["pending", "partial", "covered", "snoozed", "dismissed"];
 const completedTopicCleanupMs = 60_000;
+const stickyCurrentTopicMs = 90_000;
 const minimumVisiblePromptConfidence = 0.75;
 const transcriptFollowTolerancePx = 12;
 const livePromptPresentation = {
@@ -209,6 +219,7 @@ function appendMarkdownRow(container, text, options = {}) {
     toggle.type = "button";
     toggle.setAttribute("data-bs-toggle", "dropdown");
     toggle.setAttribute("aria-expanded", "false");
+    toggle.dataset.topicId = options.topic.id;
     toggle.setAttribute("title", [
       `Current state: ${options.topic.currentState}`,
       `Set by: ${options.topic.stateSetBy}`,
@@ -217,6 +228,19 @@ function appendMarkdownRow(container, text, options = {}) {
         : null
     ].filter(Boolean).join(" | "));
     toggle.textContent = topicMarker(options.topic);
+    toggle.addEventListener("shown.bs.dropdown", () => {
+      state.openTopicDropdownTopicId = options.topic.id;
+    });
+    toggle.addEventListener("hidden.bs.dropdown", () => {
+      if (state.openTopicDropdownTopicId !== options.topic.id) {
+        return;
+      }
+
+      state.openTopicDropdownTopicId = null;
+      if (state.data) {
+        renderLiveMarkdown(state.data);
+      }
+    });
 
     const menu = document.createElement("ul");
     menu.className = "dropdown-menu dropdown-menu-sm";
@@ -228,6 +252,7 @@ function appendMarkdownRow(container, text, options = {}) {
       button.textContent = nextState;
       button.addEventListener("click", async () => {
         try {
+          state.openTopicDropdownTopicId = null;
           await requestJson("/api/session/topic-state", {
             method: "POST",
             body: JSON.stringify({ topicId: options.topic.id, nextState })
@@ -258,23 +283,6 @@ function sectionLines(title, lines) {
     ...(lines.length ? lines : ["- None"]),
     ""
   ];
-}
-
-function topicCompletedAt(topic) {
-  if (!topic || (topic.currentState !== "covered" && topic.currentState !== "dismissed") || !topic.lastUpdatedAt) {
-    return null;
-  }
-
-  return Date.parse(topic.lastUpdatedAt);
-}
-
-function isCompletedTopicHidden(topic, nowMs = Date.now()) {
-  const completedAt = topicCompletedAt(topic);
-  return completedAt !== null && nowMs - completedAt >= completedTopicCleanupMs;
-}
-
-function isTopicVisibleInLive(topic, nowMs = Date.now()) {
-  return Boolean(topic) && !isCompletedTopicHidden(topic, nowMs);
 }
 
 function compareLivePrompts(left, right) {
@@ -345,7 +353,7 @@ function buildSuggestionIndex(session, config) {
         return true;
       }
 
-      return isTopicVisibleInLive(session.topics[prompt.topicId]);
+      return isTopicRenderableInLive(session.topics[prompt.topicId], session.topics, Date.now(), completedTopicCleanupMs);
     })
     .sort(compareLivePrompts);
 
@@ -453,13 +461,6 @@ function renderNoticeSection(container, session) {
   sectionLines("Notices", noticeLines).forEach((text) => appendMarkdownRow(container, text));
 }
 
-function deriveVisibleRootTopics(session) {
-  return Object.values(session.topics)
-    .filter((topic) => !topic.parentId)
-    .filter((topic) => isTopicVisibleInLive(topic))
-    .sort((left, right) => left.originalOrder - right.originalOrder);
-}
-
 function topicProgressRatio(topic, session) {
   if (!topic.children.length) {
     return topic.currentState === "covered" ? 1 : topic.currentState === "partial" ? 0.5 : 0;
@@ -477,24 +478,36 @@ function topInlinePrompt(topic, suggestionIndex) {
   return prompts.find((prompt) => prompt.kind === "active" || prompt.kind === "elaboration" || prompt.kind === "recovery") || null;
 }
 
+function clearStickyCurrentTopic() {
+  state.stickyCurrentRootTopicId = null;
+  state.stickyCurrentRootTopicExpiresAt = null;
+}
+
 function deriveCurrentTopic(session, suggestionIndex) {
-  const visibleTopics = deriveVisibleRootTopics(session);
-  const promptBackedTopic = suggestionIndex.allVisible
+  const visibleTopics = deriveVisibleRootTopics(session.topics, Date.now(), completedTopicCleanupMs);
+  const promptBackedRootTopicIds = suggestionIndex.allVisible
     .map((prompt) => rootTopicForPrompt(session, prompt))
-    .find((topic) => topic && isTopicVisibleInLive(topic) && topInlinePrompt(topic, suggestionIndex));
+    .filter((topic) => topic && topInlinePrompt(topic, suggestionIndex))
+    .map((topic) => topic.id);
+  const selection = deriveCurrentTopicSelection({
+    topicsById: session.topics,
+    promptBackedRootTopicIds,
+    preferredRootSection: "Priority",
+    stickyState: {
+      rootTopicId: state.stickyCurrentRootTopicId,
+      expiresAt: state.stickyCurrentRootTopicExpiresAt
+    },
+    nowMs: Date.now(),
+    cleanupMs: completedTopicCleanupMs,
+    stickyMs: stickyCurrentTopicMs
+  });
 
-  if (promptBackedTopic) {
-    return promptBackedTopic;
+  state.stickyCurrentRootTopicId = selection.stickyState.rootTopicId;
+  state.stickyCurrentRootTopicExpiresAt = selection.stickyState.expiresAt;
+  if (!visibleTopics.length && !selection.currentTopicId) {
+    clearStickyCurrentTopic();
   }
-
-  const mostRecentlyUpdated = visibleTopics
-    .filter((topic) => topic.currentState === "partial")
-    .sort((left, right) => (right.lastUpdatedAt || "").localeCompare(left.lastUpdatedAt || ""))[0];
-  if (mostRecentlyUpdated) {
-    return mostRecentlyUpdated;
-  }
-
-  return visibleTopics[0] || null;
+  return selection.currentTopicId ? session.topics[selection.currentTopicId] || null : null;
 }
 
 function deriveNextPrompt(session, currentTopic, suggestionIndex) {
@@ -538,7 +551,7 @@ function renderCurrentFocusSection(container, session, suggestionIndex) {
 
   const childTopics = currentTopic.children
     .map((childId) => session.topics[childId])
-    .filter((childTopic) => isTopicVisibleInLive(childTopic));
+    .filter((childTopic) => isTopicRenderableInLive(childTopic, session.topics, Date.now(), completedTopicCleanupMs));
 
   childTopics.forEach((childTopic) => {
     appendMarkdownRow(container, buildTopicLine(childTopic, true), { topic: childTopic });
@@ -560,6 +573,17 @@ function renderUpNextSection(container, session, currentTopic, suggestionIndex) 
 
   appendMarkdownRow(container, "## Up Next");
   container.appendChild(createLivePromptRow(nextPrompt, ""));
+  appendMarkdownRow(container, "");
+}
+
+function renderFloatingPromptSection(container, suggestionIndex) {
+  const prompts = suggestionIndex.floatingPrompts.filter((prompt) => prompt.kind !== "off-topic");
+  if (!prompts.length) {
+    return;
+  }
+
+  appendMarkdownRow(container, "## Prompts");
+  appendLivePromptRows(container, prompts, "");
   appendMarkdownRow(container, "");
 }
 
@@ -709,11 +733,21 @@ function renderTranscriptPane(session) {
 }
 
 function renderLiveMarkdown(data) {
+  const session = data.activeSession;
+  if (shouldDeferLiveMarkdownRender(state.openTopicDropdownTopicId, session?.topics)) {
+    renderTranscriptPane(session);
+    return;
+  }
+
+  if (state.openTopicDropdownTopicId) {
+    state.openTopicDropdownTopicId = null;
+  }
+
   const container = byId("live-markdown-pane");
   container.innerHTML = "";
 
-  const session = data.activeSession;
   if (!session) {
+    clearStickyCurrentTopic();
     appendMarkdownRow(container, "## Live View");
     appendMarkdownRow(container, "- No active session");
     renderTranscriptPane(null);
@@ -725,6 +759,7 @@ function renderLiveMarkdown(data) {
   renderNoticeSection(container, session);
   const currentTopic = renderCurrentFocusSection(container, session, suggestionIndex);
   renderUpNextSection(container, session, currentTopic, suggestionIndex);
+  renderFloatingPromptSection(container, suggestionIndex);
   renderOffTopicSection(container, suggestionIndex);
 
   renderTranscriptPane(session);

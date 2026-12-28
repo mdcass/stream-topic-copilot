@@ -10,8 +10,7 @@ import {
   applyRawTranscriptHypothesis,
   commitIdleTranscriptDrafts,
   createEmptyTranscriptAssemblerState,
-  forceCommitAllTranscriptDrafts,
-  rebuildTranscriptAssemblerState
+  forceCommitAllTranscriptDrafts
 } from "./domain/transcript/assembler.js";
 import { buildDisplayTranscript, createEmptyDisplayTranscript } from "./domain/transcript/display.js";
 import { normalizeTranscriptLineText } from "./domain/transcript/text.js";
@@ -42,7 +41,7 @@ import {
   type TopicStateChange,
   type TranscriptChunk
 } from "./domain/types.js";
-import type { CodexAnalysisResponse, OffTopicObservation, Suggestion, TopicDecision } from "./domain/analysis/schema.js";
+import type { CodexAnalysisResponse, CodexSessionRecapResponse, OffTopicObservation, Suggestion, TopicDecision } from "./domain/analysis/schema.js";
 import { parseTopicsMarkdown } from "./domain/topics/markdownParser.js";
 import { buildProposedMarkdown } from "./domain/topics/proposedMarkdown.js";
 import { FileStore } from "./infra/fileStore.js";
@@ -512,6 +511,23 @@ function buildSessionRecapMarkdown(session: SessionSnapshot, recap: SessionRecap
   ].join("\n");
 }
 
+function buildFallbackSessionRecap(session: SessionSnapshot): CodexSessionRecapResponse {
+  const covered = Object.values(session.topics)
+    .filter((topic) => topic.currentState === "covered" && !topic.parentId)
+    .map((topic) => topic.text)
+    .slice(0, 8);
+  const themes = session.revisitableThemes.filter((theme) => theme.status !== "dismissed");
+
+  return {
+    schemaVersion: "codexSessionRecap.v1",
+    overview: session.sessionSummary.bullets.slice(0, 3),
+    preparedTopicsCovered: covered,
+    otherThemesDiscussed: themes.slice(0, 8).map((theme) => theme.label),
+    poignantMoments: session.revisitableThemes.flatMap((theme) => theme.supportingMoments.slice(0, 1)).slice(0, 5),
+    futureFollowUps: themes.slice(0, 4).map((theme) => `Revisit ${theme.label} with one concrete follow-up question.`)
+  };
+}
+
 function inferredTopicStateFromChildren(childTopics: TopicRecord[]): TopicState {
   const coveredChildren = childTopics.filter((child) => child.currentState === "covered").length;
   const partialChildren = childTopics.filter((child) => child.currentState === "partial" || child.currentState === "covered").length;
@@ -633,6 +649,10 @@ export class AppService {
   private activeNativeTranscriptions = new Map<string, Promise<void>>();
   private activeResearchRuns = new Map<string, Promise<void>>();
   private activeProbes = new Map<string, MicrophoneProbe>();
+  private startingSession: Promise<SessionSnapshot> | null = null;
+  private endingSession: Promise<SessionSnapshot> | null = null;
+  private shuttingDown = false;
+  private sessionWrites = Promise.resolve();
   private researchCaptureTimer: ReturnType<typeof setTimeout> | null = null;
   private config!: AppConfig;
   private captureSourceCatalog: CaptureSourceDescriptor[] = [];
@@ -663,6 +683,65 @@ export class AppService {
     this.config = await this.fileStore.loadConfig(defaultConfig);
     this.config.captureSources = normalizeCaptureSources(this.config.captureSources);
     await this.refreshCaptureSourcesAndMonitors();
+  }
+
+  async recoverInterruptedSessions(): Promise<void> {
+    for (const session of await this.fileStore.listSessions()) {
+      if (session.status !== "active") {
+        continue;
+      }
+      try {
+        await this.recoverSavedSession(session);
+      } catch (error) {
+        console.error(`Could not recover session ${session.id}:`, error);
+      }
+    }
+  }
+
+  private async recoverSavedSession(session: SessionSnapshot): Promise<void> {
+    const latestHypothesisAt = await this.restoreSessionTranscript(session);
+    const endedAt = [session.startedAt, session.endedAt, session.sessionSummary.updatedAt, latestHypothesisAt]
+      .filter((timestamp): timestamp is string => Boolean(timestamp))
+      .sort().at(-1) ?? session.startedAt;
+    await this.writeInterruptedSession(session, endedAt);
+  }
+
+  async interruptActiveSession(): Promise<void> {
+    this.shuttingDown = true;
+    await this.startingSession?.catch(() => undefined);
+    if (this.endingSession) {
+      await this.endingSession;
+    } else if (this.activeSession) {
+      this.clearResearchCaptureTimer();
+      await this.stopAllCaptureSessions();
+      this.clearResearchCaptureTimer();
+      const session = this.activeSession;
+      this.activeSession = null;
+      this.activeResearchRuns.clear();
+      await this.sessionWrites.catch(() => undefined);
+      await this.restoreSessionTranscript(session);
+      await this.writeInterruptedSession(session, nowIso());
+    }
+
+    await Promise.all([...this.activeProbes.values()].map((probe) => probe.stop().catch(() => undefined)));
+    this.activeProbes.clear();
+  }
+
+  private async writeInterruptedSession(session: SessionSnapshot, endedAt: string): Promise<void> {
+    session.status = "interrupted";
+    session.endedAt = endedAt;
+    forceCommitAllTranscriptDrafts(session.transcript, endedAt);
+    session.displayTranscript = buildDisplayTranscript(session.transcript);
+    session.sessionSummary = deriveSessionSummary(session, endedAt);
+    await this.syncCommittedTranscriptArtifact(session);
+    if (session.finalTranscriptSrtPath === session.approximateTranscriptSrtPath) {
+      session.finalTranscriptSrtPath = null;
+    }
+    session.approximateTranscriptSrtPath = path.join(this.fileStore.sessionDir(session.id), "transcript.approx.srt");
+    await this.exportApproximateTranscript(session);
+    await this.writeSessionRecap(session, buildFallbackSessionRecap(session));
+    await this.writeSessionSummary(session);
+    await this.fileStore.saveSession(session);
   }
 
   async getState(): Promise<AppStateResponse> {
@@ -776,10 +855,29 @@ export class AppService {
   }
 
   async startSession(): Promise<SessionSnapshot> {
-    if (this.activeSession) {
+    return this.activateSession(() => this.startNewSession());
+  }
+
+  async resumeSession(sessionId: string): Promise<SessionSnapshot> {
+    return this.activateSession(() => this.resumeSavedSession(sessionId));
+  }
+
+  private async activateSession(activate: () => Promise<SessionSnapshot>): Promise<SessionSnapshot> {
+    if (this.shuttingDown) {
+      throw new Error("The server is shutting down.");
+    }
+    if (this.activeSession || this.startingSession) {
       throw new Error("A session is already active.");
     }
+    this.startingSession = activate();
+    try {
+      return await this.startingSession;
+    } finally {
+      this.startingSession = null;
+    }
+  }
 
+  private async startNewSession(): Promise<SessionSnapshot> {
     const sourceMarkdown = await this.fileStore.readFile(this.config.markdownFilePath);
     const document = parseTopicsMarkdown(sourceMarkdown);
     const startedAt = nowIso();
@@ -837,11 +935,7 @@ export class AppService {
     return cloneSession(this.activeSession);
   }
 
-  async resumeSession(sessionId: string): Promise<SessionSnapshot> {
-    if (this.activeSession) {
-      throw new Error("A session is already active.");
-    }
-
+  private async resumeSavedSession(sessionId: string): Promise<SessionSnapshot> {
     const loaded = await this.fileStore.loadSession(sessionId);
     if (!loaded) {
       throw new Error(`Session ${sessionId} was not found.`);
@@ -876,9 +970,12 @@ export class AppService {
       }
     }
 
+    await this.restoreSessionTranscript(loaded);
+    forceCommitAllTranscriptDrafts(loaded.transcript, loaded.endedAt ?? nowIso());
+    await this.syncCommittedTranscriptArtifact(loaded);
     loaded.status = "active";
+    loaded.endedAt = null;
     this.activeSession = loaded;
-    await this.rebuildActiveSessionTranscriptState();
     await this.resumeResearchState();
     await this.refreshCaptureSourcesAndMonitors();
     await this.writeSessionArtifacts();
@@ -887,40 +984,35 @@ export class AppService {
   }
 
   async endSession(status: "finished" | "interrupted" = "finished"): Promise<SessionSnapshot | null> {
-    if (!this.activeSession) {
-      return null;
+    await this.startingSession;
+    if (this.shuttingDown || !this.activeSession) {
+      return this.endingSession;
     }
 
+    this.endingSession ??= this.finishActiveSession(this.activeSession, status).finally(() => {
+      this.endingSession = null;
+    });
+    return this.endingSession;
+  }
+
+  private async finishActiveSession(session: SessionSnapshot, status: "finished" | "interrupted"): Promise<SessionSnapshot> {
     this.clearResearchCaptureTimer();
     await this.stopAllCaptureSessions();
     await this.finalizeCapturingResearchItem();
 
-    this.activeSession.status = status;
-    this.activeSession.endedAt = nowIso();
+    session.endedAt = nowIso();
     await this.finalizePendingChunk(true);
-    await this.exportTranscriptArtifacts(this.activeSession);
-    await this.generateSessionRecapForActiveSession();
     await Promise.all(Array.from(this.activeResearchRuns.values()).map((promise) => promise.catch(() => undefined)));
+    await this.exportTranscriptArtifacts(session);
+    await this.generateSessionRecap(session);
+    await this.writeSessionSummary(session);
+    session.status = status;
     await this.writeSessionArtifacts();
-    await this.fileStore.writeFile(
-      path.join(this.fileStore.sessionDir(this.activeSession.id), "session-summary.json"),
-      JSON.stringify({
-        id: this.activeSession.id,
-        startedAt: this.activeSession.startedAt,
-        endedAt: this.activeSession.endedAt,
-        countsByState: summarizeCounts(this.activeSession.topics),
-        analyses: this.activeSession.analyses.length,
-        transcriptChunks: this.activeSession.chunks.length,
-        recapMarkdownPath: this.activeSession.sessionRecap.markdownPath,
-        recapOverview: this.activeSession.sessionRecap.overview
-      }, null, 2)
-    );
 
-    const finished = cloneSession(this.activeSession);
     this.activeSession = null;
     this.activeResearchRuns.clear();
     await this.refreshCaptureSourcesAndMonitors();
-    return finished;
+    return cloneSession(session);
   }
 
   async analyzeNow(): Promise<SessionSnapshot> {
@@ -1138,27 +1230,23 @@ export class AppService {
     }
   }
 
-  private async rebuildActiveSessionTranscriptState(): Promise<void> {
-    if (!this.activeSession) {
-      return;
+  private async restoreSessionTranscript(session: SessionSnapshot): Promise<string | undefined> {
+    const hypotheses = await this.fileStore.readJsonl<RawTranscriptHypothesis>(session.id, "transcript.events.jsonl");
+    const transcript = session.transcript;
+    const savedIds = new Set(transcript.recentRawHypotheses.map((hypothesis) => hypothesis.id));
+    let checkpoint = hypotheses.length - 1;
+    while (checkpoint >= 0 && !savedIds.has(hypotheses[checkpoint].id)) {
+      checkpoint -= 1;
     }
-
-    const hypotheses = await this.fileStore.readJsonl<RawTranscriptHypothesis>(this.activeSession.id, "transcript.events.jsonl");
-    const transcript = rebuildTranscriptAssemblerState(hypotheses, {
-      recentLimit: this.config.transcriptTailSize,
-      idleCommitMs: TRANSCRIPT_IDLE_COMMIT_MS
-    });
-    forceCommitAllTranscriptDrafts(transcript, this.activeSession.endedAt ?? nowIso());
-    this.activeSession.transcript = transcript;
-    this.refreshActiveSessionDisplayTranscript();
-
-    const committedContent = transcript.committedSegments
-      .map((segment) => JSON.stringify(segment))
-      .join("\n");
-    await this.fileStore.writeFile(
-      path.join(this.fileStore.sessionDir(this.activeSession.id), "transcript.committed.jsonl"),
-      committedContent ? `${committedContent}\n` : ""
-    );
+    if (checkpoint >= 0 || (transcript.revision === 0 && savedIds.size === 0)) {
+      for (const hypothesis of hypotheses.slice(checkpoint + 1)) {
+        commitIdleTranscriptDrafts(transcript, hypothesis.timestamp, TRANSCRIPT_IDLE_COMMIT_MS);
+        applyRawTranscriptHypothesis(transcript, hypothesis, {
+          recentLimit: this.config?.transcriptTailSize ?? this.runtimeConfig.transcriptTailSize
+        });
+      }
+    }
+    return hypotheses.at(-1)?.timestamp ?? transcript.recentRawHypotheses.at(-1)?.timestamp;
   }
 
   private async finalizeOverdueResearchCapture(timestamp: string): Promise<void> {
@@ -1173,7 +1261,8 @@ export class AppService {
   }
 
   private async processResearchSegment(segment: CommittedTranscriptSegment): Promise<void> {
-    if (!this.activeSession) {
+    const session = this.activeSession;
+    if (!session) {
       return;
     }
 
@@ -1189,6 +1278,9 @@ export class AppService {
         const prefixSegment = createResearchSegmentSlice(segment, triggerMatch.prefixText);
         this.appendSegmentToResearchItem(activeItem, prefixSegment);
         await this.finalizeCapturingResearchItem(segment.startedAt);
+        if (this.activeSession !== session) {
+          return;
+        }
         activeItem = null;
       }
 
@@ -1814,18 +1906,18 @@ export class AppService {
     this.activeSession.displayTranscript = buildDisplayTranscript(this.activeSession.transcript);
   }
 
-  private async syncCommittedTranscriptArtifact(): Promise<void> {
-    if (!this.activeSession) {
+  private async syncCommittedTranscriptArtifact(session = this.activeSession): Promise<void> {
+    if (!session) {
       return;
     }
 
-    const content = this.activeSession.transcript.committedSegments
+    const content = session.transcript.committedSegments
       .map((segment) => JSON.stringify(segment))
       .join("\n");
-    await this.fileStore.writeFile(
-      path.join(this.fileStore.sessionDir(this.activeSession.id), "transcript.committed.jsonl"),
+    await this.queueSessionWrite(() => this.fileStore.writeFile(
+      path.join(this.fileStore.sessionDir(session.id), "transcript.committed.jsonl"),
       content ? `${content}\n` : ""
-    );
+    ));
   }
 
   private pendingCommittedSegments(): CommittedTranscriptSegment[] {
@@ -1859,25 +1951,38 @@ export class AppService {
   }
 
   private async handleRawTranscriptHypothesis(hypothesis: RawTranscriptHypothesis): Promise<void> {
-    if (!this.activeSession) {
+    const session = this.activeSession;
+    if (!session) {
       return;
     }
 
     await this.finalizeOverdueResearchCapture(hypothesis.timestamp);
+    if (this.activeSession !== session) {
+      return;
+    }
 
-    const idleCommitted = commitIdleTranscriptDrafts(this.activeSession.transcript, hypothesis.timestamp, TRANSCRIPT_IDLE_COMMIT_MS);
-    const applied = applyRawTranscriptHypothesis(this.activeSession.transcript, hypothesis, {
+    const idleCommitted = commitIdleTranscriptDrafts(session.transcript, hypothesis.timestamp, TRANSCRIPT_IDLE_COMMIT_MS);
+    const applied = applyRawTranscriptHypothesis(session.transcript, hypothesis, {
       recentLimit: this.config.transcriptTailSize
     });
     const committedSegments = [...idleCommitted, ...applied.committedSegments];
     this.refreshActiveSessionDisplayTranscript();
 
-    await this.fileStore.appendJsonl(this.activeSession.id, "transcript.events.jsonl", hypothesis);
+    await this.fileStore.appendJsonl(session.id, "transcript.events.jsonl", hypothesis);
+    if (this.activeSession !== session) {
+      return;
+    }
     if (committedSegments.length > 0) {
       await this.syncCommittedTranscriptArtifact();
     }
     for (const segment of committedSegments) {
+      if (this.activeSession !== session) {
+        return;
+      }
       await this.processResearchSegment(segment);
+    }
+    if (this.activeSession !== session) {
+      return;
     }
 
     const chunk = this.buildChunk(false);
@@ -1970,10 +2075,13 @@ export class AppService {
     const sessionId = session.id;
 
     await this.fileStore.appendJsonl(sessionId, "transcript.chunks.jsonl", chunk);
+    if (this.activeSession !== session) {
+      return;
+    }
 
     const provider = this.analysisProviders.get(session.analysisProvider);
     if (!provider) {
-      this.activeSession.lastError = `Unknown analysis provider ${session.analysisProvider}.`;
+      session.lastError = `Unknown analysis provider ${session.analysisProvider}.`;
       await this.writeSessionArtifacts();
       return;
     }
@@ -1992,6 +2100,9 @@ export class AppService {
       promptPreview: buildAnalysisPrompt(session, chunk, this.config)
     };
     await this.fileStore.appendJsonl(sessionId, "analysis.requests.jsonl", requestPayload);
+    if (this.activeSession !== session) {
+      return;
+    }
 
     try {
       const result = await provider.analyze({
@@ -2372,125 +2483,98 @@ export class AppService {
     ].sort(compareThemes);
   }
 
-  private async generateSessionRecapForActiveSession(): Promise<void> {
-    if (!this.activeSession) {
-      return;
-    }
-
-    const provider = this.analysisProviders.get(this.activeSession.analysisProvider);
-    const sessionDir = this.fileStore.sessionDir(this.activeSession.id);
-    const recapJsonPath = path.join(sessionDir, "session-recap.json");
-    const recapMarkdownPath = path.join(sessionDir, "session-recap.md");
-
+  private async generateSessionRecap(session: SessionSnapshot): Promise<void> {
+    const provider = this.analysisProviders.get(session.analysisProvider);
     try {
-      const recap = provider?.generateSessionRecap
-        ? await provider.generateSessionRecap({
-          session: cloneSession(this.activeSession),
-          config: this.config
-        })
-        : {
-          response: this.buildFallbackSessionRecap(),
-          rawResponse: JSON.stringify(this.buildFallbackSessionRecap(), null, 2),
-          latencyMs: 0
-        };
-      const generatedAt = nowIso();
-
-      this.activeSession.sessionRecap = {
-        status: "ready",
-        generatedAt,
-        jsonPath: recapJsonPath,
-        markdownPath: recapMarkdownPath,
-        overview: recap.response.overview,
-        preparedTopicsCovered: recap.response.preparedTopicsCovered,
-        otherThemesDiscussed: recap.response.otherThemesDiscussed,
-        poignantMoments: recap.response.poignantMoments,
-        futureFollowUps: recap.response.futureFollowUps,
-        error: null
-      };
-
-      await this.fileStore.writeFile(recapJsonPath, JSON.stringify(this.activeSession.sessionRecap, null, 2));
-      await this.fileStore.writeFile(recapMarkdownPath, buildSessionRecapMarkdown(this.activeSession, this.activeSession.sessionRecap));
-      await this.fileStore.appendJsonl(this.activeSession.id, "analysis.responses.jsonl", {
-        recordedAt: generatedAt,
-        latencyMs: recap.latencyMs,
-        response: recap.response,
+      const recap = await provider?.generateSessionRecap?.({ session: cloneSession(session), config: this.config });
+      const response = recap?.response ?? buildFallbackSessionRecap(session);
+      await this.writeSessionRecap(session, response);
+      await this.fileStore.appendJsonl(session.id, "analysis.responses.jsonl", {
+        recordedAt: session.sessionRecap.generatedAt,
+        latencyMs: recap?.latencyMs ?? 0,
+        response,
         kind: "session-recap"
       });
     } catch (error) {
-      this.activeSession.sessionRecap = {
+      session.sessionRecap = {
         ...createEmptySessionRecap(),
         status: "failed",
         generatedAt: nowIso(),
-        jsonPath: recapJsonPath,
-        markdownPath: recapMarkdownPath,
         error: error instanceof Error ? error.message : String(error)
       };
     }
   }
 
-  private buildFallbackSessionRecap(): SessionRecap["overview"] extends string[] ? {
-    schemaVersion: "codexSessionRecap.v1";
-    overview: string[];
-    preparedTopicsCovered: string[];
-    otherThemesDiscussed: string[];
-    poignantMoments: string[];
-    futureFollowUps: string[];
-  } : never {
-    if (!this.activeSession) {
-      throw new Error("No active session.");
-    }
+  private async writeSessionRecap(session: SessionSnapshot, response: CodexSessionRecapResponse): Promise<void> {
+    const sessionDir = this.fileStore.sessionDir(session.id);
+    const { schemaVersion: _schemaVersion, ...sections } = response;
+    const recap = {
+      ...sections,
+      status: "ready",
+      generatedAt: nowIso(),
+      jsonPath: path.join(sessionDir, "session-recap.json"),
+      markdownPath: path.join(sessionDir, "session-recap.md"),
+      error: null
+    } satisfies SessionRecap;
+    await this.fileStore.writeFile(recap.jsonPath, JSON.stringify(recap, null, 2));
+    await this.fileStore.writeFile(recap.markdownPath, buildSessionRecapMarkdown(session, recap));
+    session.sessionRecap = recap;
+  }
 
-    const covered = Object.values(this.activeSession.topics)
-      .filter((topic) => topic.currentState === "covered" && !topic.parentId)
-      .map((topic) => topic.text)
-      .slice(0, 8);
-    const themes = this.activeSession.revisitableThemes
-      .filter((theme) => theme.status !== "dismissed")
-      .map((theme) => theme.label)
-      .slice(0, 8);
-
-    return {
-      schemaVersion: "codexSessionRecap.v1",
-      overview: this.activeSession.sessionSummary.bullets.slice(0, 3),
-      preparedTopicsCovered: covered,
-      otherThemesDiscussed: themes,
-      poignantMoments: this.activeSession.revisitableThemes.flatMap((theme) => theme.supportingMoments.slice(0, 1)).slice(0, 5),
-      futureFollowUps: themes.slice(0, 4).map((theme) => `Revisit ${theme} with one concrete follow-up question.`)
+  private async writeSessionSummary(session: SessionSnapshot): Promise<void> {
+    const summary = {
+      id: session.id,
+      startedAt: session.startedAt,
+      endedAt: session.endedAt,
+      countsByState: summarizeCounts(session.topics),
+      analyses: session.analyses.length,
+      transcriptChunks: session.chunks.length,
+      recapMarkdownPath: session.sessionRecap.markdownPath,
+      recapOverview: session.sessionRecap.overview
     };
+    await this.fileStore.writeFile(path.join(this.fileStore.sessionDir(session.id), "session-summary.json"), JSON.stringify(summary, null, 2));
   }
 
   private async writeSessionArtifacts(rawResponse?: string): Promise<void> {
-    if (!this.activeSession) {
+    const session = this.activeSession;
+    if (!session) {
       return;
     }
 
-    this.refreshRevisitableThemeStatuses(nowIso(), this.activeSession.passCount);
-    this.activeSession.sessionSummary = deriveSessionSummary(this.activeSession, nowIso());
-    this.refreshActiveSessionDisplayTranscript();
+    await this.queueSessionWrite(async () => {
+      if (this.activeSession !== session) {
+        return;
+      }
+      const recordedAt = nowIso();
+      this.refreshRevisitableThemeStatuses(recordedAt, session.passCount);
+      session.sessionSummary = deriveSessionSummary(session, recordedAt);
+      this.refreshActiveSessionDisplayTranscript();
+      await this.fileStore.writeProposedMarkdown(session, buildProposedMarkdown(session));
+      if (rawResponse) {
+        await this.fileStore.appendJsonl(session.id, "analysis.raw.jsonl", { recordedAt, rawResponse });
+      }
+      await this.fileStore.saveSession(session);
+    });
+  }
 
-    const proposedMarkdown = buildProposedMarkdown(this.activeSession);
-    await this.fileStore.writeProposedMarkdown(this.activeSession, proposedMarkdown);
+  private queueSessionWrite(write: () => Promise<void>): Promise<void> {
+    this.sessionWrites = this.sessionWrites.catch(() => undefined).then(write);
+    return this.sessionWrites;
+  }
 
-    if (rawResponse) {
-      await this.fileStore.appendJsonl(this.activeSession.id, "analysis.raw.jsonl", {
-        recordedAt: nowIso(),
-        rawResponse
-      });
-    }
-
-    await this.fileStore.saveSession(this.activeSession);
+  private async exportApproximateTranscript(session: SessionSnapshot): Promise<void> {
+    session.approximateTranscriptSrtPath ??= path.join(this.fileStore.sessionDir(session.id), "transcript.approx.srt");
+    await this.fileStore.writeFile(session.approximateTranscriptSrtPath, buildApproximateSrt(session));
+    session.finalTranscriptSrtPath ??= session.approximateTranscriptSrtPath;
   }
 
   private async exportTranscriptArtifacts(session: SessionSnapshot): Promise<void> {
-    const approximateSrt = buildApproximateSrt(session);
-    await this.fileStore.writeFile(session.approximateTranscriptSrtPath ?? path.join(this.fileStore.sessionDir(session.id), "transcript.approx.srt"), approximateSrt);
-
+    await this.exportApproximateTranscript(session);
+    session.finalTranscriptSrtPath = session.approximateTranscriptSrtPath;
     if (session.sttProvider !== "whisper") {
-      session.finalTranscriptSrtPath = session.approximateTranscriptSrtPath;
       return;
     }
 
-    session.finalTranscriptSrtPath = session.approximateTranscriptSrtPath;
     const provider = this.sttProviders.get(session.sttProvider);
     if (!provider?.transcribeFile) {
       return;

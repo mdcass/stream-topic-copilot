@@ -1,0 +1,6 @@
+- [ ] As you may know, this is my favourite game so I frequently watch other streamers play it
+  - Now the reason it's my favourite is the story and the journey and, spoiler, it's pretty hard hitting and sad
+  - You lose your horse
+  - Watching another streamer she responded to chat asking whether she was sad when she lost her horse saying well she hadn't really been precious about her horses as she'd played, so no
+  - Which was demonstrated when it happended she screamed "noooo samantha 4!"
+  - Also wasn't as emotional as i've seen and personally felt

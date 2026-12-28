@@ -57,7 +57,7 @@ export async function buildLatestSessionContext(
 ): Promise<LatestSessionContext> {
   const sessionDir = sessionSelector
     ? await resolveSessionDirectory(sessionsDir, sessionSelector)
-    : await findLatestFinishedSessionDirectory(sessionsDir);
+    : await findLatestEndedSessionDirectory(sessionsDir);
   const sessionPath = path.join(sessionDir, "session.json");
   const session = await readJson<StoredSessionSnapshot>(sessionPath);
   const artifacts = await describeArtifacts(sessionDir);
@@ -120,7 +120,7 @@ async function resolveSessionDirectory(sessionsDir: string, selector: string): P
   throw new Error(`Unable to resolve session selector: ${selector}`);
 }
 
-async function findLatestFinishedSessionDirectory(sessionsDir: string): Promise<string> {
+async function findLatestEndedSessionDirectory(sessionsDir: string): Promise<string> {
   const entries = await fs.readdir(sessionsDir, { withFileTypes: true }).catch(() => []);
   const candidates: Array<{ sessionDir: string; endedAt: string; startedAt: string; }> = [];
 
@@ -132,7 +132,7 @@ async function findLatestFinishedSessionDirectory(sessionsDir: string): Promise<
     const sessionDir = path.join(sessionsDir, entry.name);
     const sessionPath = path.join(sessionDir, "session.json");
     const session = await readJson<StoredSessionSnapshot>(sessionPath).catch(() => null);
-    if (!session || session.status !== "finished") {
+    if (!session || (session.status !== "finished" && !(session.status === "interrupted" && session.endedAt))) {
       continue;
     }
 
@@ -152,7 +152,7 @@ async function findLatestFinishedSessionDirectory(sessionsDir: string): Promise<
 
   const latest = candidates[0];
   if (!latest) {
-    throw new Error(`No finished session found in ${sessionsDir}`);
+    throw new Error(`No ended session found in ${sessionsDir}`);
   }
 
   return latest.sessionDir;

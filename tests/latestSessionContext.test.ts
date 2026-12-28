@@ -70,7 +70,7 @@ async function createSession(
 }
 
 describe("latest session context", () => {
-  it("picks the newest finished session and prioritizes recap artifacts", async () => {
+  it("picks the most recently ended session and prioritizes recap artifacts", async () => {
     const sessionsDir = await createSessionsDir();
     await createSession(sessionsDir, "2026-03-26-1453-cb90", {
       status: "finished",
@@ -82,7 +82,7 @@ describe("latest session context", () => {
       analysis: true
     });
     await createSession(sessionsDir, "2026-03-26-1659-a763", {
-      status: "finished",
+      status: "interrupted",
       startedAt: "2026-03-26T16:59:12.334Z",
       endedAt: "2026-03-26T17:52:59.706Z",
       recap: true,
@@ -99,6 +99,7 @@ describe("latest session context", () => {
     const context = await buildLatestSessionContext(sessionsDir);
 
     expect(context.session.id).toBe("2026-03-26-1659-a763");
+    expect(context.session.status).toBe("interrupted");
     expect(context.preferredArtifacts.map((artifact) => artifact.kind)).toEqual([
       "session-recap-json",
       "session-summary-json",

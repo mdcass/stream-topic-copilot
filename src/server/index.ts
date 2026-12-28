@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { createServer } from "node:http";
 
 import { createApp } from "./app.js";
@@ -22,26 +23,49 @@ async function main(): Promise<void> {
   ]);
 
   const service = new AppService(runtimeConfig, sttProviders, analysisProviders);
-  await service.initialize();
-
   const app = createApp(service, runtimeConfig.publicDir, runtimeConfig.sessionsDir, runtimeConfig.rootDir);
-  const server = createServer(app);
+  let ready = false;
+  const server = createServer((request, response) => {
+    if (!ready) {
+      response.writeHead(503).end();
+      return;
+    }
+    app(request, response);
+  });
 
-  const shutdown = async (status: "finished" | "interrupted") => {
-    await service.endSession(status);
-    server.close(() => process.exit(0));
+  const started = once(server, "listening").then(async () => {
+    await service.recoverInterruptedSessions();
+    await service.initialize();
+  });
+
+  let stopping = false;
+  const shutdown = () => {
+    if (stopping) {
+      return;
+    }
+    stopping = true;
+    ready = false;
+    server.close();
+    void started.then(() => service.interruptActiveSession()).then(
+      () => process.exit(0),
+      (error) => {
+        console.error("Could not shut down cleanly:", error);
+        process.exit(1);
+      }
+    );
   };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
 
-  process.on("SIGINT", () => {
-    void shutdown("interrupted");
-  });
-  process.on("SIGTERM", () => {
-    void shutdown("interrupted");
-  });
-
-  server.listen(runtimeConfig.port, runtimeConfig.host, () => {
+  server.listen(runtimeConfig.port, runtimeConfig.host);
+  await started;
+  if (!stopping) {
+    ready = true;
     console.log(`Stream Topic Copilot listening on http://${runtimeConfig.host}:${runtimeConfig.port}`);
-  });
+  }
 }
 
-void main();
+void main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

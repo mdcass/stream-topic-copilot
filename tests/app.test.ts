@@ -199,6 +199,50 @@ async function writeFakeNativeHelper(runtimeConfig: RuntimeConfig, script: strin
 }
 
 describe("app session flow", () => {
+  it("recovers a saved active session, commits its unsaved transcript tail and keeps it resumable", async () => {
+    const runtimeConfig = await createRuntimeConfig();
+    const sttProviders = new Map([["mock", new MockSttProvider()]]);
+    const analysisProviders = new Map([["mock", new MockAnalysisProvider()]]);
+    const service = new AppService(runtimeConfig, sttProviders, analysisProviders);
+    await service.initialize();
+    await service.updateConfig({
+      captureSources: [{ id: "mock-mic-default", kind: "microphone", name: "Mock Studio Mic" }]
+    });
+    const { id } = await service.startSession();
+    const original = await service.injectMockTranscript("I started building the new PC today.");
+    const sessionDir = path.join(runtimeConfig.sessionsDir, id);
+    const timestamp = new Date(Date.parse(original.sessionSummary.updatedAt!) + 1_000).toISOString();
+    const tail = {
+      ...original.transcript.recentRawHypotheses[0],
+      id: "unsaved-draft",
+      timestamp,
+      operation: "start",
+      text: "I still need to check the fan clearance.",
+      isFinal: false
+    };
+    await fs.appendFile(path.join(sessionDir, "transcript.events.jsonl"), `${JSON.stringify(tail)}\n{`);
+
+    const restarted = new AppService(runtimeConfig, sttProviders, analysisProviders);
+    await restarted.recoverInterruptedSessions();
+    await restarted.initialize();
+    const state = await restarted.getState();
+    expect(state.activeSession).toBeNull();
+    expect(state.resumableSessions).toEqual([expect.objectContaining({ id, status: "interrupted", endedAt: timestamp })]);
+    expect(await fs.readFile(path.join(sessionDir, "session-recap.md"), "utf8")).toContain("## Overview");
+    expect(await fs.readFile(path.join(sessionDir, "transcript.committed.jsonl"), "utf8")).toContain(tail.text);
+
+    const resumed = await restarted.resumeSession(id);
+    expect(resumed.endedAt).toBeNull();
+    expect(resumed.transcript.committedSegments).toEqual([
+      ...original.transcript.committedSegments,
+      expect.objectContaining({ text: tail.text })
+    ]);
+    await restarted.interruptActiveSession();
+    const interrupted = await restarted.getState();
+    expect(interrupted.resumableSessions[0]).toMatchObject({ id, status: "interrupted" });
+    expect(interrupted.resumableSessions[0].recapMarkdownPath).toBe(path.join(sessionDir, "session-recap.md"));
+  });
+
   it("starts a session, analyzes mock transcript, and writes artifacts", async () => {
     const runtimeConfig = await createRuntimeConfig();
     const service = new AppService(
